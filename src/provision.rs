@@ -609,6 +609,8 @@ printf 'KLAB_FACT:private_address_dynamic=%s\n' "$PRIVATE_DYNAMIC"
 
 const BASE_PROVISION_SCRIPT: &str = r###"#!/usr/bin/env bash
 set -Eeuo pipefail
+# Name the step that stopped the script; some tools fail without a message.
+trap 'echo "klab: line $LINENO failed (exit $?): $BASH_COMMAND" >&2' ERR
 
 CRIO_STREAM="__CRIO_STREAM__"
 GPU_ENABLED="__GPU_ENABLED__"
@@ -708,7 +710,7 @@ EOF
 
 install_crio_dnf() {
   if ! command -v dnf >/dev/null 2>&1; then echo "DNF is required for this RPM host" >&2; exit 21; fi
-  dnf -y install ca-certificates curl util-linux gnupg2 nftables iproute
+  dnf -y install ca-certificates curl util-linux gnupg2 nftables iproute diffutils
   install -d -m 0755 /etc/yum.repos.d
   cat > /etc/yum.repos.d/klab-cri-o.repo <<EOF
 [klab-cri-o]
@@ -729,7 +731,7 @@ EOF
 
 install_crio_arch() {
   local arch release get_tmp needs_sync=0 package
-  local required_packages=(ca-certificates curl coreutils tar gzip gnupg conntrack-tools iproute2 iptables-nft nftables containers-common)
+  local required_packages=(ca-certificates curl coreutils diffutils tar gzip gnupg conntrack-tools iproute2 iptables-nft nftables containers-common)
   if [[ "$GPU_ENABLED" == "1" ]]; then required_packages+=(nvidia-container-toolkit); fi
   for package in "${required_packages[@]}"; do
     if ! pacman -Q "$package" >/dev/null 2>&1; then needs_sync=1; break; fi
@@ -763,7 +765,7 @@ install_crio_arch() {
 
 install_crio_zypper() {
   if ! command -v zypper >/dev/null 2>&1; then echo "Zypper is required for this RPM host" >&2; exit 22; fi
-  zypper --non-interactive install --auto-agree-with-licenses ca-certificates curl util-linux gpg2 nftables iproute2
+  zypper --non-interactive install --auto-agree-with-licenses ca-certificates curl util-linux gpg2 nftables iproute2 diffutils
   install -d -m 0755 /etc/zypp/repos.d
   cat > /etc/zypp/repos.d/klab-cri-o.repo <<EOF
 [klab-cri-o]
@@ -775,7 +777,7 @@ type=rpm-md
 gpgcheck=1
 gpgkey=https://download.opensuse.org/repositories/isv:/cri-o:/stable:/v${CRIO_STREAM}/rpm/repodata/repomd.xml.key
 EOF
-  zypper --non-interactive refresh klab-cri-o
+  zypper --non-interactive --gpg-auto-import-keys refresh klab-cri-o
   local packages=()
   if ! crio_accepted; then packages+=("cri-o=${EXPECTED_CRIO_VERSION}"); fi
   if ((${#packages[@]})); then
@@ -881,6 +883,13 @@ install_crun_verified() {
 install_crun_verified
 
 CRUN_PATH=/usr/local/bin/crun
+# CRI-O packages keep conmon outside PATH and name it in their own crun entry,
+# which the entry below replaces.
+CONMON_PATH=/usr/libexec/crio/conmon
+if [[ ! -x "$CONMON_PATH" ]] && ! CONMON_PATH=$(command -v conmon); then
+  echo "CRI-O is installed without conmon, which starts its containers" >&2
+  exit 31
+fi
 install -d -m 0755 /etc/crio/crio.conf.d
 CRUN_CONFIG=/etc/crio/crio.conf.d/99-z-klab-crun.conf
 CRUN_CONFIG_TMP=$(mktemp)
@@ -896,6 +905,7 @@ storage_driver = "overlay"
 
 [crio.runtime.runtimes.crun]
 runtime_path = "${CRUN_PATH}"
+monitor_path = "${CONMON_PATH}"
 runtime_type = "oci"
 runtime_root = "/run/crun"
 EOF
@@ -1479,6 +1489,14 @@ EOF
   systemctl enable klab-firewall.service >/dev/null
 }
 
+# Some distributions (Arch) do not keep the unit active after it has run.
+nftables_loaded() {
+  systemctl is-active --quiet nftables.service && return 0
+  [[ "$(systemctl show nftables.service -p RemainAfterExit --value)" == "no" \
+    && "$(systemctl show nftables.service -p Result --value)" == "success" \
+    && "$(systemctl show nftables.service -p ExecMainStartTimestampMonotonic --value)" != "0" ]]
+}
+
 mode="${1:-install}"
 if command -v ufw >/dev/null 2>&1 && grep -q '^Status: active' <<<"$(ufw status 2>/dev/null)"; then
   echo "active UFW detected; klab will not claim Cilium networking is ready because UFW forwarding/interface policy is not yet managed safely. Use a supported nftables policy for this cluster or provide a separately validated firewall integration." >&2
@@ -1528,7 +1546,7 @@ if command -v nft >/dev/null 2>&1; then
 
     # Refuse before touching the live ruleset if we cannot guarantee persistence.
     if [[ "$mode" == "install" ]]; then
-      if ! systemctl is-active --quiet nftables.service; then
+      if ! nftables_loaded; then
         echo "default-drop nftables rules are active, but nftables.service is not active; refusing to add non-persistent firewall rules" >&2
         exit 60
       fi

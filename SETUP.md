@@ -119,6 +119,7 @@ storage_driver = "overlay"
 
 [crio.runtime.runtimes.crun]
 runtime_path = "/usr/local/bin/crun"
+monitor_path = "/usr/libexec/crio/conmon"
 runtime_type = "oci"
 runtime_root = "/run/crun"
 ```
