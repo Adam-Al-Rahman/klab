@@ -18,7 +18,7 @@ First public release. Private development builds were numbered 0.4 to 0.6; this 
 
 - New CRI-O and NVIDIA Container Toolkit releases no longer break node setup. klab installed the newest package but accepted only one exact version; it now installs the tested version and accepts newer patches.
 - CRI-O starts on machines that do not have Podman. klab hid the `conmon` program that CRI-O brings along.
-- openSUSE nodes accept the CRI-O repository key, and Arch nodes with an nftables firewall are no longer refused.
+- openSUSE nodes accept the CRI-O repository key and get the tools that a minimal installation lacks, and Arch nodes with an nftables firewall are no longer refused.
 - When a preparation step fails, klab names the step.
 - Applying a cluster no longer upgrades an NVIDIA Container Toolkit that already works.
 - A firewall that drops all traffic is always detected, and long nftables chains no longer collect duplicate rules. Both checks could fail at random.

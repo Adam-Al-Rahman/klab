@@ -14,7 +14,7 @@ trap finish EXIT
 case "$IMAGE" in
   *ubuntu*|*debian*) SETUP='apt-get update && apt-get install -y systemd systemd-sysv procps iproute2 hostname nftables' ;;
   *fedora*) SETUP='dnf -y install systemd procps-ng iproute hostname nftables' ;;
-  *opensuse*) SETUP='zypper --non-interactive install systemd procps iproute2 hostname gawk nftables' ;;
+  *opensuse*) SETUP='zypper --non-interactive install systemd procps iproute2 hostname nftables' ;;
   *archlinux*) SETUP='pacman -Syu --noconfirm procps-ng iproute2 inetutils nftables' ;;
   *) echo "no setup known for $IMAGE" >&2; exit 2 ;;
 esac

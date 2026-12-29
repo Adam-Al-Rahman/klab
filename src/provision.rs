@@ -765,7 +765,7 @@ install_crio_arch() {
 
 install_crio_zypper() {
   if ! command -v zypper >/dev/null 2>&1; then echo "Zypper is required for this RPM host" >&2; exit 22; fi
-  zypper --non-interactive install --auto-agree-with-licenses ca-certificates curl util-linux gpg2 nftables iproute2 diffutils
+  zypper --non-interactive install --auto-agree-with-licenses ca-certificates curl util-linux gpg2 nftables iproute2 diffutils util-linux-systemd gawk
   install -d -m 0755 /etc/zypp/repos.d
   cat > /etc/zypp/repos.d/klab-cri-o.repo <<EOF
 [klab-cri-o]
