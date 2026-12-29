@@ -1,0 +1,90 @@
+# Minimal example only. Replace every documentation address and SSH value
+# before use. Keep the k0sctl configuration as the only cluster inventory.
+# Gateway API CRDs for the pinned Cilium 1.20.6 chart are installed by klab.
+apiVersion: k0sctl.k0sproject.io/v1beta1
+kind: Cluster
+metadata:
+  name: example-lab
+spec:
+  hosts:
+    - role: controller+worker
+      noTaints: true
+      privateAddress: 192.0.2.10
+      ssh:
+        address: 127.0.0.1
+        user: klab
+        port: 22
+        keyPath: ~/.ssh/id_ed25519
+      installFlags:
+        - --cri-socket=remote:unix:///var/run/crio/crio.sock
+      labels:
+        apply:
+          - klab.io/managed=true
+
+  k0s:
+    version: v1.36.8+k0s.0
+    dynamicConfig: false
+    config:
+      apiVersion: k0s.k0sproject.io/v1beta1
+      kind: ClusterConfig
+      metadata:
+        name: k0s
+      spec:
+        api:
+          address: 192.0.2.10
+          sans:
+            - 192.0.2.10
+            - 127.0.0.1
+            - localhost
+        controllerManager:
+          extraArgs:
+            allocate-node-cidrs: "false"
+        storage:
+          type: etcd
+        network:
+          provider: custom
+          podCIDR: 10.244.0.0/16
+          serviceCIDR: 10.96.0.0/12
+          kubeProxy:
+            disabled: true
+          clusterDomain: cluster.local
+        extensions:
+          helm:
+            repositories:
+              - name: cilium
+                url: https://helm.cilium.io/
+            charts:
+              - name: cilium
+                chartname: cilium/cilium
+                version: "1.20.6"
+                namespace: kube-system
+                order: 1
+                timeout: 10m
+                forceUpgrade: false
+                values: |
+                  kubeProxyReplacement: true
+                  k8sServiceHost: 192.0.2.10
+                  k8sServicePort: 6443
+                  routingMode: tunnel
+                  tunnelProtocol: vxlan
+                  ipam:
+                    mode: cluster-pool
+                    operator:
+                      clusterPoolIPv4PodCIDRList:
+                        - 10.244.0.0/16
+                  bpf:
+                    autoMount:
+                      enabled: true
+                  gatewayAPI:
+                    enabled: true
+                    hostNetwork:
+                      enabled: true
+                      nodes:
+                        matchLabels:
+                          node-role.kubernetes.io/control-plane: "true"
+                  operator:
+                    replicas: 1
+                  hubble:
+                    enabled: true
+                    relay:
+                      enabled: true

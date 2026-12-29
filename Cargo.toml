@@ -1,0 +1,36 @@
+[package]
+name = "klab"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.96"
+description = "Hardware-aware Linux node provisioning and k0s lifecycle CLI"
+license = "Apache-2.0"
+repository = "https://github.com/Adam-Al-Rahman/klab"
+keywords = ["kubernetes", "k0s", "cri-o", "cilium", "cli"]
+categories = ["command-line-utilities"]
+publish = false
+readme = "README.md"
+
+[[bin]]
+name = "klab"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+clap = { version = "4.5", features = ["derive"] }
+serde_yaml = { package = "yaml_serde", version = "0.10" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+sha2 = "0.10"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tempfile = "3.15"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

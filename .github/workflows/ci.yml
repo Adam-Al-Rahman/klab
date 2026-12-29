@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+  schedule:
+    # Upstream packages change without a commit here.
+    - cron: '17 4 * * 1'
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test
+        run: |
+          mkdir "$RUNNER_TEMP/scripts"
+          KLAB_SCRIPT_DIR="$RUNNER_TEMP/scripts" cargo test --locked --all-targets
+      - name: ShellCheck the generated node scripts
+        run: shellcheck -s bash -S warning "$RUNNER_TEMP"/scripts/*.sh tests/*.sh
+      - name: Validate the example
+        run: cargo run --locked -- --config examples/k0sctl.yaml cluster validate
+
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Look for known vulnerabilities in dependencies
+        run: |
+          cargo install --locked cargo-audit
+          cargo audit --deny warnings
+
+  distribution:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - docker.io/library/ubuntu:24.04
+          - docker.io/library/ubuntu:26.04
+          - docker.io/library/debian:13
+          - registry.fedoraproject.org/fedora:43
+          - registry.opensuse.org/opensuse/tumbleweed:latest
+          - docker.io/library/archlinux:latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare a node twice
+        run: bash tests/distro.sh '${{ matrix.image }}'
+
+  cluster:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo build --locked
+      - name: Create a cluster, apply again and check it
+        run: bash tests/cluster.sh target/debug/klab

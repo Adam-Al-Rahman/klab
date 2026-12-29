@@ -1,0 +1,26 @@
+# Changelog
+
+klab follows [semantic versioning](https://semver.org). While the version is 0.x, a minor release may change commands or defaults.
+
+## 0.1.0 - 2026-12-30
+
+First public release. Private development builds were numbered 0.4 to 0.6; this release is newer than all of them.
+
+### What it does
+
+- `klab cluster bootstrap`, `apply`, `status` and `validate`: prepare every machine in a native `k0sctl.yaml`, install k0s with Cilium, CRI-O and crun, and check the result with test containers.
+- `klab node add`: prepare a machine as control plane, CPU worker or NVIDIA GPU worker, detect which one it is, and join it.
+- `klab node remove`: move containers off a node, take it out of the cluster safely, and protect data stored only on it.
+- `klab node inspect`, `plan` and `list`, and `--dry-run` for every command that changes something.
+- Ubuntu, Debian, Fedora/RHEL family, openSUSE and Arch families, and WSL2, on x86_64 and aarch64.
+
+### Fixed since the last private build
+
+- New CRI-O and NVIDIA Container Toolkit releases no longer break node setup. klab installed the newest package but accepted only one exact version; it now installs the tested version and accepts newer patches.
+- Applying a cluster no longer upgrades an NVIDIA Container Toolkit that already works.
+- A firewall that drops all traffic is always detected, and long nftables chains no longer collect duplicate rules. Both checks could fail at random.
+- NVIDIA device detection could fail at random on native Linux.
+- A failed login or missing sudo right is now reported as such instead of as a broken pipe.
+- A dropped connection can no longer leave a node script half executed.
+- The default k0sctl download is checked against a checksum built into klab.
+- The kubeconfig is private from the moment it is created.

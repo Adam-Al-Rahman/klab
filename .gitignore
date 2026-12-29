@@ -1,0 +1,6 @@
+/target/
+.klab/
+.k0sctl-klab-stage-*.yaml
+*.klab.tmp
+*.bak
+*:Zone.Identifier

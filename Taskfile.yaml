@@ -1,0 +1,47 @@
+version: '3'
+
+tasks:
+  fmt:
+    desc: Format Rust source
+    cmds:
+      - cargo fmt --all
+
+  test:
+    desc: Run all tests
+    cmds:
+      - cargo test --locked --all-targets
+
+  lint:
+    desc: Run Clippy with warnings denied
+    cmds:
+      - cargo clippy --locked --all-targets -- -D warnings
+
+  build:
+    desc: Build optimized klab binary
+    cmds:
+      - cargo build --locked --release
+
+  install:
+    desc: Install klab into the Cargo bin directory
+    cmds:
+      - cargo install --locked --path . --force
+
+  uninstall:
+    desc: Remove the installed klab binary
+    cmds:
+      - cargo uninstall klab
+
+  test-distro:
+    desc: 'Try node preparation in a throw-away container; needs root, run it on a spare machine. Usage: task test-distro IMAGE=docker.io/library/debian:13'
+    requires:
+      vars: [IMAGE]
+    cmds:
+      - bash tests/distro.sh '{{.IMAGE}}'
+
+  ci:
+    desc: Check formatting, tests, lint, and release build
+    cmds:
+      - cargo fmt --all -- --check
+      - task: test
+      - task: lint
+      - task: build
