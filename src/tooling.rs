@@ -14,7 +14,7 @@ use std::{
 };
 
 use anyhow::{bail, Context, Result};
-use reqwest::blocking::Client;
+use reqwest::blocking::{Client, RequestBuilder, Response};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -219,7 +219,7 @@ fn install_k0sctl(version: &str) -> Result<PathBuf> {
     let release: GithubRelease = client
         .get(format!("{K0SCTL_RELEASE_API}/{version}"))
         .header("Accept", "application/vnd.github+json")
-        .send()
+        .send_with_retries()
         .context("requesting the latest stable k0sctl release metadata")?
         .error_for_status()
         .context("GitHub returned an error for the k0sctl release metadata")?
@@ -256,7 +256,7 @@ fn install_k0sctl(version: &str) -> Result<PathBuf> {
 
     let bytes = client
         .get(&asset.browser_download_url)
-        .send()
+        .send_with_retries()
         .context("downloading k0sctl release asset")?
         .error_for_status()
         .context("k0sctl asset download failed")?
@@ -292,7 +292,7 @@ fn checksum_asset(
     };
     let text = client
         .get(&asset.browser_download_url)
-        .send()
+        .send_with_retries()
         .context("downloading k0sctl checksum asset")?
         .error_for_status()
         .context("k0sctl checksum asset download failed")?
@@ -347,7 +347,7 @@ fn install_kubectl(kubernetes_version: &str) -> Result<PathBuf> {
     let client = http_client()?;
     let checksum = client
         .get(format!("{base}.sha256"))
-        .send()
+        .send_with_retries()
         .context("downloading the official kubectl SHA-256 file")?
         .error_for_status()
         .context("kubectl checksum endpoint returned an error")?
@@ -360,7 +360,7 @@ fn install_kubectl(kubernetes_version: &str) -> Result<PathBuf> {
     }
     let bytes = client
         .get(&base)
-        .send()
+        .send_with_retries()
         .context("downloading kubectl")?
         .error_for_status()
         .context("kubectl download failed")?
@@ -421,6 +421,30 @@ fn executable_version(path: &Path, name: &str) -> Option<String> {
         line.strip_prefix("version:")
             .map(|value| value.trim().to_owned())
     })
+}
+
+/// Download servers sometimes refuse or drop a request for a moment.
+trait SendWithRetries {
+    fn send_with_retries(self) -> reqwest::Result<Response>;
+}
+
+impl SendWithRetries for RequestBuilder {
+    fn send_with_retries(self) -> reqwest::Result<Response> {
+        for seconds in [2, 5, 10, 20] {
+            let Some(attempt) = self.try_clone() else {
+                break;
+            };
+            match attempt.send() {
+                Ok(response)
+                    if response.status().is_server_error() || response.status().as_u16() == 429 => {
+                }
+                Err(_) => {}
+                answered => return answered,
+            }
+            std::thread::sleep(Duration::from_secs(seconds));
+        }
+        self.send()
+    }
 }
 
 fn http_client() -> Result<Client> {
@@ -556,6 +580,31 @@ fn asset_for_arch(architecture: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_download_is_repeated_after_a_temporary_refusal() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for status in ["429 Too Many Requests", "200 OK"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0; 2048]).unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                )
+                .unwrap();
+            }
+        });
+        let response = http_client()
+            .unwrap()
+            .get(format!("http://{address}/"))
+            .send_with_retries()
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 200);
+        server.join().unwrap();
+    }
 
     #[test]
     fn parses_github_sha256_digest() {

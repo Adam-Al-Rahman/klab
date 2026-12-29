@@ -692,7 +692,7 @@ install_crio_apt() {
   install -d -m 0755 /etc/apt/keyrings
   local key_tmp
   key_tmp=$(mktemp)
-  curl --proto '=https' --tlsv1.2 -fsSLo "$key_tmp" \
+  curl --proto '=https' --tlsv1.2 --retry 5 --retry-connrefused -fsSLo "$key_tmp" \
     "https://download.opensuse.org/repositories/isv:/cri-o:/stable:/v${CRIO_STREAM}/deb/Release.key"
   gpg --batch --yes --dearmor -o /etc/apt/keyrings/cri-o-apt-keyring.gpg "$key_tmp"
   rm -f "$key_tmp"
@@ -756,7 +756,7 @@ install_crio_arch() {
     # Use the upstream CRI-O packaging installer pinned to an immutable commit.
     # It downloads the official static bundle and verifies SHA-256 (or cosign if present).
     get_tmp=$(mktemp /tmp/klab-crio-get.XXXXXX)
-    curl --proto '=https' --tlsv1.2 -fsSLo "$get_tmp" \
+    curl --proto '=https' --tlsv1.2 --retry 5 --retry-connrefused -fsSLo "$get_tmp" \
       https://raw.githubusercontent.com/cri-o/packaging/7f9c9e50aeb3fef7081cc108924e5e6e67c132d0/get
     chmod 0700 "$get_tmp"
     bash "$get_tmp" -a "$arch" -t "$release"
@@ -830,7 +830,7 @@ install_crun_verified() {
   public_key="$work/crun-public.asc"
   binary="$work/$asset"
   signature="$work/$asset.asc"
-  curl --proto '=https' --tlsv1.2 -fsSLo "$key_file" \
+  curl --proto '=https' --tlsv1.2 --retry 5 --retry-connrefused -fsSLo "$key_file" \
     https://raw.githubusercontent.com/containers/crun/1.32/crun.keyring
   awk '
     /^-----BEGIN PGP PUBLIC KEY BLOCK-----$/ { copy=1 }
@@ -853,9 +853,9 @@ install_crun_verified() {
       exit 27
     fi
   done
-  curl --proto '=https' --tlsv1.2 -fsSLo "$binary" \
+  curl --proto '=https' --tlsv1.2 --retry 5 --retry-connrefused -fsSLo "$binary" \
     "https://github.com/containers/crun/releases/download/1.32/${asset}"
-  curl --proto '=https' --tlsv1.2 -fsSLo "$signature" \
+  curl --proto '=https' --tlsv1.2 --retry 5 --retry-connrefused -fsSLo "$signature" \
     "https://github.com/containers/crun/releases/download/1.32/${asset}.asc"
   if ! gpg --batch --homedir "$work" --status-fd 1 \
     --verify "$signature" "$binary" > "$work/verify.status"; then
@@ -1578,10 +1578,10 @@ elif command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get -o DPkg::Lock::Timeout=300 install -y ca-certificates curl gnupg util-linux
   install -d -m 0755 /usr/share/keyrings
-  curl --proto '=https' --tlsv1.2 -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
+  curl --proto '=https' --tlsv1.2 --retry 5 --retry-connrefused -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
     | gpg --batch --yes --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
   chmod 0644 /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
-  curl --proto '=https' --tlsv1.2 -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
+  curl --proto '=https' --tlsv1.2 --retry 5 --retry-connrefused -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
     | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
     > /etc/apt/sources.list.d/nvidia-container-toolkit.list
   apt-get -o DPkg::Lock::Timeout=300 update
@@ -1589,7 +1589,7 @@ elif command -v apt-get >/dev/null 2>&1; then
 elif command -v dnf >/dev/null 2>&1; then
   dnf -y install ca-certificates curl util-linux gnupg2
   install -d -m 0755 /etc/yum.repos.d
-  curl --proto '=https' --tlsv1.2 -fsSL https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo \
+  curl --proto '=https' --tlsv1.2 --retry 5 --retry-connrefused -fsSL https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo \
     -o /etc/yum.repos.d/nvidia-container-toolkit.repo
   dnf -y makecache
   dnf -y install {nvidia-container-toolkit,nvidia-container-toolkit-base,libnvidia-container-tools,libnvidia-container1}-"${NVIDIA_TOOLKIT_VERSION}"
@@ -1597,7 +1597,7 @@ elif command -v zypper >/dev/null 2>&1; then
   zypper --non-interactive install --auto-agree-with-licenses ca-certificates curl util-linux gpg2
   install -d -m 0755 /etc/zypp/repos.d
   repo_tmp=$(mktemp)
-  curl --proto '=https' --tlsv1.2 -fsSLo "$repo_tmp" \
+  curl --proto '=https' --tlsv1.2 --retry 5 --retry-connrefused -fsSLo "$repo_tmp" \
     https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo
   if [[ ! -f /etc/zypp/repos.d/nvidia-container-toolkit.repo ]] || ! cmp -s "$repo_tmp" /etc/zypp/repos.d/nvidia-container-toolkit.repo; then
     install -o root -g root -m 0644 "$repo_tmp" /etc/zypp/repos.d/nvidia-container-toolkit.repo
@@ -1697,10 +1697,10 @@ elif command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get -o DPkg::Lock::Timeout=300 install -y ca-certificates curl gnupg util-linux
   install -d -m 0755 /usr/share/keyrings
-  curl --proto '=https' --tlsv1.2 -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
+  curl --proto '=https' --tlsv1.2 --retry 5 --retry-connrefused -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
     | gpg --batch --yes --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
   chmod 0644 /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
-  curl --proto '=https' --tlsv1.2 -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
+  curl --proto '=https' --tlsv1.2 --retry 5 --retry-connrefused -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
     | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
     > /etc/apt/sources.list.d/nvidia-container-toolkit.list
   apt-get -o DPkg::Lock::Timeout=300 update

@@ -20,6 +20,7 @@ First public release. Private development builds were numbered 0.4 to 0.6; this 
 - CRI-O starts on machines that do not have Podman. klab hid the `conmon` program that CRI-O brings along.
 - openSUSE nodes accept the CRI-O repository key and get the tools that a minimal installation lacks, and Arch nodes with an nftables firewall are no longer refused.
 - A first install with the Gateway API no longer hangs at random while Cilium's agent and operator wait for each other.
+- Downloads are repeated when a server refuses or drops them for a moment.
 - When a preparation step fails, klab names the step.
 - Applying a cluster no longer upgrades an NVIDIA Container Toolkit that already works.
 - A firewall that drops all traffic is always detected, and long nftables chains no longer collect duplicate rules. Both checks could fail at random.
