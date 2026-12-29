@@ -28,6 +28,8 @@ cd "$WORK"
 diagnose() {
   sudo journalctl -u k0scontroller -u crio --no-pager -n 80 || true
   sudo k0s kubectl get pods -A -o wide || true
+  sudo k0s kubectl -n kube-system describe pods -l k8s-app=cilium | tail -n 30 || true
+  sudo find /var/log/pods -path '*cilium-agent*' -name '*.log' -exec sh -c 'echo "== $1"; tail -n 120 "$1"' _ {} \; || true
 }
 trap diagnose ERR
 

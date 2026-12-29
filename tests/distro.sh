@@ -31,7 +31,8 @@ for _ in $(seq 30); do
 done
 
 # A firewall that drops everything not allowed, as a careful administrator sets.
-run bash -c 'cat > /etc/nftables.conf; mkdir -p /etc/sysconfig; cp /etc/nftables.conf /etc/sysconfig/nftables.conf' <<'EOF'
+run bash -c 'cat > /etc/nftables.conf; mkdir -p /etc/sysconfig /etc/nftables/rules
+  cp /etc/nftables.conf /etc/sysconfig/nftables.conf; cp /etc/nftables.conf /etc/nftables/rules/main.nft' <<'EOF'
 flush ruleset
 table inet filter {
   chain input {
@@ -44,6 +45,7 @@ table inet filter {
 EOF
 if run systemctl cat nftables.service >/dev/null 2>&1; then
   run systemctl enable --now nftables.service
+  run nft list chain inet filter input >/dev/null
   FIREWALL=1
 else
   FIREWALL=0

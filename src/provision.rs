@@ -587,7 +587,7 @@ BTF=false
 if [ -r /sys/kernel/btf/vmlinux ]; then BTF=true; fi
 printf 'KLAB_FACT:kernel_btf=%s\n' "$BTF"
 BPFFS=false
-if awk '$2 == "/sys/fs/bpf" && $3 == "bpf" { found=1 } END { exit !found }' /proc/mounts; then BPFFS=true; fi
+if grep -q '^[^ ]* /sys/fs/bpf bpf ' /proc/mounts; then BPFFS=true; fi
 printf 'KLAB_FACT:bpffs_mounted=%s\n' "$BPFFS"
 CGROUP=unknown
 if [ -e /sys/fs/cgroup/cgroup.controllers ]; then CGROUP=v2; elif grep -q 'type cgroup ' <<<"$(mount)"; then CGROUP=v1; fi
@@ -598,8 +598,9 @@ printf 'KLAB_FACT:can_sudo=%s\n' "$CAN_SUDO"
 PRIVATE_ADDRESS=""
 PRIVATE_DYNAMIC=false
 if [ -n "${KLAB_API_ADDRESS:-}" ] && command -v ip >/dev/null 2>&1; then
-  PRIVATE_ADDRESS=$(ip -o route get "$KLAB_API_ADDRESS" 2>/dev/null | awk 'NR == 1 { for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit } }')
-  if [ -n "$PRIVATE_ADDRESS" ] && ip -o addr show 2>/dev/null | awk -v addr="$PRIVATE_ADDRESS" '$4 ~ ("^" addr "/") && / dynamic / { found=1 } END { exit !found }'; then
+  # Only bash and grep here: a minimal system may not have awk yet.
+  if [[ "$(ip -o route get "$KLAB_API_ADDRESS" 2>/dev/null)" =~ \ src\ ([^\ ]+) ]]; then PRIVATE_ADDRESS=${BASH_REMATCH[1]}; fi
+  if [ -n "$PRIVATE_ADDRESS" ] && grep -q ' dynamic ' <<<"$(ip -o addr show 2>/dev/null | grep -F " $PRIVATE_ADDRESS/")"; then
     PRIVATE_DYNAMIC=true
   fi
 fi
