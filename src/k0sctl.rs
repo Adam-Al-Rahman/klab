@@ -618,6 +618,9 @@ pub(crate) fn verify_cluster_after_apply(config: &Path, new_node: Option<&NewHos
         "cilium",
         Duration::from_secs(300),
     )?;
+    if cluster.gateway_api_enabled {
+        ensure_operator_uses_gateway_settings(&kubectl, &kubeconfig)?;
+    }
     let cilium_status = Command::new(&kubectl)
         .args([
             "-n",
@@ -991,6 +994,50 @@ fn install_gateway_api_crds(kubectl: &Path, kubeconfig: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The operator reads its settings only when it starts, and creates this CRD only
+/// with the Gateway API enabled. An operator that started with the staged settings
+/// leaves every agent waiting for the CRD, so restart it before waiting for them.
+fn ensure_operator_uses_gateway_settings(kubectl: &Path, kubeconfig: &Path) -> Result<()> {
+    let get = |arguments: &[&str]| -> Result<String> {
+        let output = Command::new(kubectl)
+            .args(arguments)
+            .env("KUBECONFIG", kubeconfig)
+            .output()
+            .context("reading Cilium's Gateway API state")?;
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    let wait_until = |seconds: u64, arguments: &[&str], expected: &str| -> Result<bool> {
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        loop {
+            if get(arguments)? == expected {
+                return Ok(true);
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+            thread::sleep(Duration::from_secs(3));
+        }
+    };
+    let settings = [
+        "-n",
+        "kube-system",
+        "get",
+        "configmap/cilium-config",
+        "-o",
+        "jsonpath={.data.enable-gateway-api}",
+    ];
+    if !wait_until(300, &settings, "true")? {
+        bail!("Cilium's Helm release did not enable the Gateway API within 5 minutes");
+    }
+    let crd = "ciliumenvoyconfigs.cilium.io";
+    let definition = ["get", "crd", crd, "-o", "jsonpath={.metadata.name}"];
+    if wait_until(30, &definition, crd)? {
+        return Ok(());
+    }
+    tracing::info!("restarting cilium-operator so that it uses the Gateway API settings");
+    restart_cilium_operator(kubectl, kubeconfig)
 }
 
 fn restart_cilium_operator(kubectl: &Path, kubeconfig: &Path) -> Result<()> {
