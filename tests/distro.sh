@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prepare a node twice inside a systemd container of the given distribution.
-# The container is privileged and turns off the machine's swap: run this on a
-# spare machine or in CI, never on a cluster node.
+# The container is privileged, and the machine's swap must be off: run this on
+# a spare machine or in CI, never on a cluster node.
 set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 IMAGE=$1

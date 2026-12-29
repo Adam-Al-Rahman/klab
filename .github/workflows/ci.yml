@@ -66,7 +66,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Prepare a node twice
-        run: bash tests/distro.sh '${{ matrix.image }}'
+        # A container cannot turn off the runner's own swap file.
+        run: |
+          sudo swapoff -a
+          bash tests/distro.sh '${{ matrix.image }}'
 
   cluster:
     runs-on: ${{ matrix.runner }}

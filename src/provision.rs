@@ -2162,7 +2162,7 @@ mod tests {
     #[test]
     fn nftables_firewall_checks_persistence_before_applying_live_rules() {
         let persistence_check = FIREWALL_HELPER_TEMPLATE
-            .find("if ! systemctl is-active --quiet nftables.service")
+            .find("if ! nftables_loaded")
             .unwrap();
         let live_apply = FIREWALL_HELPER_TEMPLATE
             .find("apply_nft <<< \"$DROP_CHAINS\"")
