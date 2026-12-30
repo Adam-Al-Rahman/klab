@@ -38,6 +38,8 @@ pub enum Commands {
 
 #[derive(Debug, Subcommand)]
 pub enum ClusterCommands {
+    /// Write k0sctl.yaml for a new cluster, with what klab finds on its first machine.
+    Init(ClusterInitArgs),
     /// Validate native k0sctl YAML and the klab platform contract.
     Validate,
     /// Provision every declared host, then run `k0sctl apply`.
@@ -121,6 +123,37 @@ pub struct NodeAddArgs {
     #[arg(long)]
     pub shared: bool,
     /// Discover and display the plan without changing the node or cluster.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct ClusterInitArgs {
+    /// k0sctl configuration with KLAB_ placeholders. Defaults to klab's own
+    /// minimal cluster: k0s, Cilium, CRI-O and crun.
+    #[arg(long)]
+    pub template: Option<PathBuf>,
+    /// The first machine: an IP, DNS name or OpenSSH alias.
+    #[arg(long, default_value = "127.0.0.1")]
+    pub host: String,
+    /// Address that Kubernetes uses on this machine. Normally the one it
+    /// reaches other networks with.
+    #[arg(long)]
+    pub private_address: Option<String>,
+    /// Override the SSH user resolved from the local OpenSSH configuration.
+    #[arg(long = "user")]
+    pub ssh_user: Option<String>,
+    /// Override the SSH port resolved from the local OpenSSH configuration.
+    #[arg(long)]
+    pub ssh_port: Option<u16>,
+    /// Override the SSH private key resolved from the local OpenSSH configuration.
+    #[arg(long = "key")]
+    pub identity: Option<PathBuf>,
+    /// GPU profile. `auto` prepares a GPU node when the machine has a working
+    /// NVIDIA driver and a CPU node otherwise.
+    #[arg(long, value_enum, default_value = "auto")]
+    pub gpu: GpuMode,
+    /// Print the configuration instead of writing it.
     #[arg(long)]
     pub dry_run: bool,
 }

@@ -1,6 +1,7 @@
 pub mod app;
 pub mod cli;
 pub mod config;
+pub mod init;
 pub mod k0sctl;
 pub mod operation_lock;
 pub mod provision;

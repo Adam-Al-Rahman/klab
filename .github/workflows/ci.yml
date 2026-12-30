@@ -33,8 +33,6 @@ jobs:
           KLAB_SCRIPT_DIR="$RUNNER_TEMP/scripts" cargo test --locked --all-targets
       - name: ShellCheck the generated node scripts
         run: shellcheck -s bash -S warning "$RUNNER_TEMP"/scripts/*.sh tests/*.sh
-      - name: Validate the example
-        run: cargo run --locked -- --config examples/k0sctl.yaml cluster validate
 
   audit:
     runs-on: ubuntu-24.04

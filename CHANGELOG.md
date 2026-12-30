@@ -2,6 +2,11 @@
 
 klab follows [semantic versioning](https://semver.org). While the version is 0.x, a minor release may change commands or defaults.
 
+## Unreleased
+
+- New: `klab cluster init` writes `k0sctl.yaml` for a new cluster. It finds the machine's address, login and GPU, and can fill in your own template.
+- `examples/k0sctl.yaml` is replaced by the template `examples/k0sctl.template.yaml`.
+
 ## 0.1.1 - 2026-12-30
 
 - `klab cluster bootstrap` no longer fails on a new machine when it looks for the node before the node has registered.

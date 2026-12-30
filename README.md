@@ -24,6 +24,21 @@ klab changes machines as root. Every change to `main`, and a weekly run, prepare
 
 Not covered by those tests: clusters with several machines (adding and removing real nodes, several controllers), NVIDIA GPUs, WSL2, and RHEL-family distributions other than Fedora. WSL2 with an NVIDIA GPU is used daily on one development machine. Try the others on a spare machine first. While the version is 0.x, commands and defaults may still change between minor versions; see the [changelog](CHANGELOG.md).
 
+## A new cluster
+
+On the machine that becomes the first node, with an SSH key that may log in to it and `sudo` without a password:
+
+```bash
+klab cluster init        # finds the address, login and GPU, and writes k0sctl.yaml
+klab cluster bootstrap   # prepares the machine and creates the cluster
+```
+
+`--host` creates the cluster on another machine over SSH. `--dry-run` only prints the configuration.
+
+To create the same platform on any machine, keep a template in Git and pass it with `--template`. It is an ordinary k0sctl configuration in which klab replaces these words: `KLAB_NODE_ADDRESS`, `KLAB_SSH_HOST`, `KLAB_SSH_USER`, `KLAB_SSH_PORT`, `KLAB_SSH_KEY` and the list item `KLAB_NODE_LABELS`. [klab's own template](examples/k0sctl.template.yaml) shows where they go.
+
+The address must not change later. klab warns when it was given out by DHCP: reserve it in your router or cloud network.
+
 ## The operator interface
 
 For a running cluster, node addition is one command. The target may be omitted only when `klab` is running inside the new target node itself; otherwise specify its SSH host or alias:
@@ -150,7 +165,7 @@ klab node list
 klab --config /path/to/kubernetes-lab/k0sctl.yaml node list
 ```
 
-A minimal example is in [`examples/k0sctl.yaml`](examples/k0sctl.yaml); its `192.0.2.0/24` addresses are documentation-only and must be replaced for an actual cluster. Your real bootstrap file still owns Cilium, OpenEBS, Sealed Secrets, Flux and application/platform extensions.
+`klab cluster init` writes this file for a new cluster, see [A new cluster](#a-new-cluster). Your file also owns everything that Kubernetes installs at the start, such as OpenEBS and Flux.
 
 klab validates these networking invariants before provisioning:
 
