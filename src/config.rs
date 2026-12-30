@@ -479,6 +479,22 @@ fn accelerator_from_labels(host: &Value) -> Option<String> {
     None
 }
 
+/// Labels of a node that runs containers.
+pub(crate) fn node_labels(accelerator: Option<&str>) -> Vec<String> {
+    let node_type = if accelerator.is_some() { "gpu" } else { "cpu" };
+    let mut labels = vec![
+        "klab.io/managed=true".to_owned(),
+        format!("klab.io/node-type={node_type}"),
+    ];
+    if let Some(accelerator) = accelerator {
+        labels.push(format!("klab.io/accelerator={accelerator}"));
+        if accelerator == "nvidia" {
+            labels.push("nvidia.com/gpu.present=true".to_owned());
+        }
+    }
+    labels
+}
+
 /// Taint that reserves a node for GPU pods. The NVIDIA device plugin and the
 /// klab-managed `nvidia` RuntimeClass both tolerate it.
 pub(crate) const GPU_TAINT: &str = "nvidia.com/gpu=present:NoSchedule";
@@ -1161,21 +1177,7 @@ pub(crate) fn append_host_preserving_comments_locked(
     // kubelet is intentionally forbidden from self-applying privileged labels
     // such as nvidia.com/gpu.present.
     if new_host.role == "worker" || new_host.role == "controller+worker" {
-        let node_type = if new_host.accelerator.is_some() {
-            "gpu"
-        } else {
-            "cpu"
-        };
-        let mut labels = vec![
-            "klab.io/managed=true".to_owned(),
-            format!("klab.io/node-type={node_type}"),
-        ];
-        if let Some(accelerator) = &new_host.accelerator {
-            labels.push(format!("klab.io/accelerator={accelerator}"));
-            if accelerator == "nvidia" {
-                labels.push("nvidia.com/gpu.present=true".to_owned());
-            }
-        }
+        let labels = node_labels(new_host.accelerator.as_deref());
         host_block.push_str("      labels:\n        apply:\n");
         for label in labels {
             host_block.push_str("          - ");
@@ -1276,7 +1278,7 @@ pub(crate) fn remove_host_preserving_comments_locked(
     atomic_write_with_backup(path, updated.as_bytes())
 }
 
-fn yaml_quote(value: &str) -> Result<String> {
+pub(crate) fn yaml_quote(value: &str) -> Result<String> {
     if value.chars().any(char::is_control) {
         bail!("YAML scalar contains an unsupported control character");
     }

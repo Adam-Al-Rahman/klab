@@ -28,6 +28,7 @@ use crate::{
 pub fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Commands::Cluster { command } => match command {
+            ClusterCommands::Init(args) => crate::init::init_cluster(&cli.config, &args)?,
             ClusterCommands::Validate => {
                 let cluster = k0sctl::validate_local(&cli.config)?;
                 println!(
@@ -569,7 +570,7 @@ fn print_cluster_actions(cluster: &ClusterFile, has_nvidia: bool) {
     }
 }
 
-fn print_facts(facts: &RemoteFacts) {
+pub(crate) fn print_facts(facts: &RemoteFacts) {
     println!(
         "\n[NODE] {} {} {} | arch {} | kernel {} | init {} | WSL {}",
         facts.hostname,

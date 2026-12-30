@@ -1,25 +1,25 @@
-# Minimal example only. Replace every documentation address and SSH value
-# before use. Keep the k0sctl configuration as the only cluster inventory.
-# Gateway API CRDs for the pinned Cilium 1.20.6 chart are installed by klab.
+# The template that `klab cluster init` uses unless --template names another one.
+# klab replaces every KLAB_ word with what it finds on the machine. Everything
+# else is ordinary k0sctl configuration and is copied unchanged.
 apiVersion: k0sctl.k0sproject.io/v1beta1
 kind: Cluster
 metadata:
-  name: example-lab
+  name: klab
 spec:
   hosts:
     - role: controller+worker
       noTaints: true
-      privateAddress: 192.0.2.10
+      privateAddress: KLAB_NODE_ADDRESS
       ssh:
-        address: 127.0.0.1
-        user: klab
-        port: 22
-        keyPath: ~/.ssh/id_ed25519
+        address: KLAB_SSH_HOST
+        user: KLAB_SSH_USER
+        port: KLAB_SSH_PORT
+        keyPath: KLAB_SSH_KEY
       installFlags:
         - --cri-socket=remote:unix:///var/run/crio/crio.sock
       labels:
         apply:
-          - klab.io/managed=true
+          - KLAB_NODE_LABELS
 
   k0s:
     version: v1.36.8+k0s.0
@@ -31,9 +31,9 @@ spec:
         name: k0s
       spec:
         api:
-          address: 192.0.2.10
+          address: KLAB_NODE_ADDRESS
           sans:
-            - 192.0.2.10
+            - KLAB_NODE_ADDRESS
             - 127.0.0.1
             - localhost
         controllerManager:
@@ -63,7 +63,7 @@ spec:
                 forceUpgrade: false
                 values: |
                   kubeProxyReplacement: true
-                  k8sServiceHost: 192.0.2.10
+                  k8sServiceHost: KLAB_NODE_ADDRESS
                   k8sServicePort: 6443
                   routingMode: tunnel
                   tunnelProtocol: vxlan
