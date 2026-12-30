@@ -672,6 +672,10 @@ pub(crate) fn verify_cluster_after_apply(config: &Path, new_node: Option<&NewHos
         }
     }
 
+    // `kubectl wait --all` fails at once while no node has registered yet, which
+    // is normal for a moment on a new cluster.
+    wait_for_first_node(&kubectl, &kubeconfig, Duration::from_secs(300))?;
+
     let node_status = Command::new(&kubectl)
         .args([
             "wait",
@@ -953,6 +957,27 @@ fn wait_for_deployment(
         if Instant::now() >= deadline {
             bail!(
                 "Deployment {namespace}/{name} was not created within {timeout:?}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        thread::sleep(Duration::from_secs(3));
+    }
+}
+
+fn wait_for_first_node(kubectl: &Path, kubeconfig: &Path, timeout: Duration) -> Result<()> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let output = Command::new(kubectl)
+            .args(["get", "nodes", "-o", "name"])
+            .env("KUBECONFIG", kubeconfig)
+            .output()
+            .context("waiting for the first Kubernetes node to register")?;
+        if output.status.success() && !output.stdout.is_empty() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            bail!(
+                "no Kubernetes node registered within {timeout:?}: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
             );
         }

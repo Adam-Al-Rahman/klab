@@ -2,6 +2,11 @@
 
 klab follows [semantic versioning](https://semver.org). While the version is 0.x, a minor release may change commands or defaults.
 
+## 0.1.1 - 2026-12-30
+
+- `klab cluster bootstrap` no longer fails on a new machine when it looks for the node before the node has registered.
+- klab downloads its pinned `k0sctl` without GitHub's API, whose limit per address made new installations fail on shared networks.
+
 ## 0.1.0 - 2026-12-30
 
 First public release. Private development builds were numbered 0.4 to 0.6; this release is newer than all of them.

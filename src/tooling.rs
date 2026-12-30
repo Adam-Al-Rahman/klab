@@ -30,6 +30,7 @@ const K0SCTL_DEFAULT_SHA256: &[(&str, &str)] = &[
         "9b2a4613a68b19d2a5ebc608f8e43f3abbe9c7372d84e0e2041e492ab08742fd",
     ),
 ];
+const K0SCTL_DOWNLOAD: &str = "https://github.com/k0sproject/k0sctl/releases/download";
 const K0SCTL_RELEASE_API: &str = "https://api.github.com/repos/k0sproject/k0sctl/releases/tags";
 
 #[derive(Debug, Deserialize)]
@@ -216,6 +217,42 @@ fn install_k0sctl(version: &str) -> Result<PathBuf> {
         })?;
     }
     let client = http_client()?;
+    let asset_name = asset_for_arch(env::consts::ARCH)
+        .with_context(|| format!("automatic k0sctl installation is unsupported on operator architecture {}; install a verified binary and set KLAB_K0SCTL_PATH", env::consts::ARCH))?;
+    let (url, expected) = match pinned_k0sctl_sha256(version, asset_name) {
+        // GitHub limits its API per address, which shared networks use up quickly.
+        // The checksum is known, so the API is not needed.
+        Some(expected) => (
+            format!("{K0SCTL_DOWNLOAD}/{version}/{asset_name}"),
+            expected,
+        ),
+        None => k0sctl_release_asset(&client, version, asset_name)?,
+    };
+
+    let bytes = client
+        .get(&url)
+        .send_with_retries()
+        .context("downloading k0sctl release asset")?
+        .error_for_status()
+        .context("k0sctl asset download failed")?
+        .bytes()
+        .context("reading downloaded k0sctl binary")?;
+    verify_sha256(&bytes, &expected, asset_name)?;
+
+    let version_dir = tool_dir()?.join("k0sctl").join(version);
+    install_binary(&version_dir, "k0sctl", &bytes)?;
+    let installed = version_dir.join("k0sctl");
+    verify_expected_version(&installed, "k0sctl", version)?;
+    tracing::info!(version, path = %installed.display(), "installed verified managed k0sctl");
+    Ok(installed)
+}
+
+/// The download address and checksum of a version klab has no checksum for.
+fn k0sctl_release_asset(
+    client: &Client,
+    version: &str,
+    asset_name: &str,
+) -> Result<(String, String)> {
     let release: GithubRelease = client
         .get(format!("{K0SCTL_RELEASE_API}/{version}"))
         .header("Accept", "application/vnd.github+json")
@@ -230,8 +267,6 @@ fn install_k0sctl(version: &str) -> Result<PathBuf> {
         bail!("GitHub returned k0sctl release {:?} when {:?} was requested; refusing a mismatched tool", release.tag_name, version);
     }
 
-    let asset_name = asset_for_arch(env::consts::ARCH)
-        .with_context(|| format!("automatic k0sctl installation is unsupported on operator architecture {}; install a verified binary and set KLAB_K0SCTL_PATH", env::consts::ARCH))?;
     let asset = release
         .assets
         .iter()
@@ -243,33 +278,19 @@ fn install_k0sctl(version: &str) -> Result<PathBuf> {
             )
         })?;
 
-    let expected = pinned_k0sctl_sha256(version, asset_name)
-        .or_else(|| asset.digest.as_deref().and_then(parse_sha256_digest))
+    let expected = asset
+        .digest
+        .as_deref()
+        .and_then(parse_sha256_digest)
         .or_else(|| {
             release
                 .body
                 .as_deref()
                 .and_then(|body| checksum_from_text(body, asset_name))
         })
-        .or_else(|| checksum_asset(&client, &release, asset_name).ok().flatten())
+        .or_else(|| checksum_asset(client, &release, asset_name).ok().flatten())
         .context("the k0sctl release does not expose a SHA-256 checksum; refusing to install an unverifiable binary")?;
-
-    let bytes = client
-        .get(&asset.browser_download_url)
-        .send_with_retries()
-        .context("downloading k0sctl release asset")?
-        .error_for_status()
-        .context("k0sctl asset download failed")?
-        .bytes()
-        .context("reading downloaded k0sctl binary")?;
-    verify_sha256(&bytes, &expected, asset_name)?;
-
-    let version_dir = tool_dir()?.join("k0sctl").join(&release.tag_name);
-    install_binary(&version_dir, "k0sctl", &bytes)?;
-    let installed = version_dir.join("k0sctl");
-    verify_expected_version(&installed, "k0sctl", version)?;
-    tracing::info!(version = %release.tag_name, path = %installed.display(), "installed verified managed k0sctl");
-    Ok(installed)
+    Ok((asset.browser_download_url.clone(), expected))
 }
 
 fn pinned_k0sctl_sha256(version: &str, asset_name: &str) -> Option<String> {
