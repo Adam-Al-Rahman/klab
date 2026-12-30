@@ -127,6 +127,15 @@ fn render(template: &str, node: &FirstNode) -> Result<String> {
             lines.push(line.to_owned());
             continue;
         }
+        // Checked before anything is filled in, because a value may contain anything.
+        for word in line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            if word.starts_with("KLAB_")
+                && word != "KLAB_NODE_LABELS"
+                && !values.iter().any(|(name, _)| *name == word)
+            {
+                bail!("the template contains the unknown placeholder {word}");
+            }
+        }
         if line.trim() == "- KLAB_NODE_LABELS" {
             let indent = &line[..line.len() - line.trim_start().len()];
             for label in node_labels(node.accelerator) {
@@ -225,6 +234,13 @@ mod tests {
         assert!(render(&fixed, &node(None)).is_err());
         let unlabelled = DEFAULT_TEMPLATE.replace("- KLAB_NODE_LABELS", "- a=b");
         assert!(render(&unlabelled, &node(Some("nvidia"))).is_err());
+    }
+
+    #[test]
+    fn refuses_misspelt_placeholders() {
+        let wrong = DEFAULT_TEMPLATE.replace("KLAB_SSH_USER", "KLAB_SSH_USR");
+        let error = render(&wrong, &node(None)).unwrap_err().to_string();
+        assert!(error.contains("KLAB_SSH_USR"), "{error}");
     }
 
     #[test]
