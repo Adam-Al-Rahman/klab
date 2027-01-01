@@ -37,7 +37,7 @@ jobs:
           mkdir "$RUNNER_TEMP/scripts"
           KLAB_SCRIPT_DIR="$RUNNER_TEMP/scripts" cargo test --locked --all-targets
       - name: ShellCheck the generated node scripts
-        run: shellcheck -s bash -S warning "$RUNNER_TEMP"/scripts/*.sh tests/*.sh
+        run: shellcheck -x -P tests -s bash -S warning "$RUNNER_TEMP"/scripts/*.sh tests/*.sh
 
   audit:
     runs-on: ubuntu-24.04
