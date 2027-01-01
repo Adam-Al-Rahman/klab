@@ -77,6 +77,16 @@ fn look(kubectl: &Kubectl, nodes: &[SshTarget]) -> Result<Vec<String>> {
     let pods = kubectl.items("pods")?;
     let waiting = not_ready(&pods, None);
     if !waiting.is_empty() {
+        if let Some(old) = name_service_in_the_way(&pods, kubectl.items("nodes")?.len()) {
+            kubectl.read(&[
+                "-n",
+                "kube-system",
+                "scale",
+                "replicaset",
+                &old,
+                "--replicas=0",
+            ])?;
+        }
         return Ok(waiting);
     }
     // After a stop, Kubernetes reports the old containers as ready for a while.
@@ -90,6 +100,30 @@ fn look(kubectl: &Kubectl, nodes: &[SshTarget]) -> Result<Vec<String>> {
         );
     }
     Ok(not_ready(&pods, Some(&running)))
+}
+
+/// With several machines, k0s gives each copy of the name service its own. When
+/// one machine is left, the new copy waits for the old one to go, and the old
+/// one for the new copy to run. Returns what the old one belongs to.
+fn name_service_in_the_way(pods: &[JsonValue], machines: usize) -> Option<String> {
+    if machines != 1 {
+        return None;
+    }
+    let of_name_service = || {
+        pods.iter().filter(|pod| {
+            pod["metadata"]["namespace"] == "kube-system"
+                && pod["metadata"]["labels"]["k8s-app"] == "kube-dns"
+        })
+    };
+    let owner = |pod: &JsonValue| {
+        let owner = &pod["metadata"]["ownerReferences"][0];
+        (owner["kind"] == "ReplicaSet").then(|| owner["name"].as_str().map(str::to_owned))?
+    };
+    let new = owner(of_name_service().find(|pod| pod["spec"]["nodeName"].is_null())?)?;
+    of_name_service()
+        .filter(|pod| !pod["spec"]["nodeName"].is_null())
+        .filter_map(owner)
+        .find(|old| *old != new)
 }
 
 /// Pods that should be running and are not. Jobs come and go by themselves.
@@ -155,6 +189,35 @@ mod tests {
             "status": {"phase": phase, "containerStatuses":
                 [{"ready": ready, "containerID": format!("cri-o://{name}")}]},
         })
+    }
+
+    #[test]
+    fn the_name_service_makes_way_only_on_a_single_machine() {
+        let pod = |set: &str, app: &str, node: Option<&str>| {
+            serde_json::json!({
+                "metadata": {
+                    "namespace": "kube-system",
+                    "labels": {"k8s-app": app},
+                    "ownerReferences": [{"kind": "ReplicaSet", "name": set}],
+                },
+                "spec": {"nodeName": node},
+            })
+        };
+        let stuck = [
+            pod("new", "kube-dns", None),
+            pod("old", "kube-dns", Some("a")),
+        ];
+        assert_eq!(name_service_in_the_way(&stuck, 1).as_deref(), Some("old"));
+        assert_eq!(name_service_in_the_way(&stuck, 2), None);
+        // Nothing to replace it, the same version, or another program.
+        assert_eq!(name_service_in_the_way(&stuck[1..], 1), None);
+        let same = [
+            pod("one", "kube-dns", None),
+            pod("one", "kube-dns", Some("a")),
+        ];
+        assert_eq!(name_service_in_the_way(&same, 1), None);
+        let other = [pod("new", "else", None), pod("old", "else", Some("a"))];
+        assert_eq!(name_service_in_the_way(&other, 1), None);
     }
 
     #[test]
