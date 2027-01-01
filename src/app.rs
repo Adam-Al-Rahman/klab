@@ -8,8 +8,8 @@ use anyhow::{bail, Context, Result};
 
 use crate::{
     cli::{
-        Accelerator, Cli, ClusterCommands, Commands, ConfirmArgs, NodeAddArgs, NodeCommands,
-        NodeConnectionArgs, SecretsCommands,
+        Accelerator, AppCommands, Cli, ClusterCommands, Commands, ConfirmArgs, NodeAddArgs,
+        NodeCommands, NodeConnectionArgs, SecretsCommands,
     },
     config::{
         append_host_preserving_comments_locked, kubernetes_minor, reserve_for_gpu, ClusterFile,
@@ -42,9 +42,14 @@ pub fn run(cli: Cli) -> Result<()> {
         Commands::Start => crate::commands::start(&cli.file)?,
         Commands::Stop(args) => crate::commands::stop(&cli.file, &args)?,
         Commands::Login(args) => crate::commands::login(&cli.file, &args)?,
-        Commands::Secrets {
-            command: SecretsCommands::Create,
-        } => crate::commands::create_secrets(&cli.file)?,
+        Commands::App {
+            command: AppCommands::List,
+        } => crate::commands::list_apps(&cli.file)?,
+        Commands::Logs(args) => crate::commands::logs(&cli.file, &args)?,
+        Commands::Secrets { command } => match command {
+            SecretsCommands::Create => crate::commands::create_secrets(&cli.file)?,
+            SecretsCommands::Set(args) => crate::commands::set_secret(&cli.file, &args)?,
+        },
         Commands::Cluster { command } => match command {
             ClusterCommands::Init(args) => crate::init::init_cluster(&config, &args)?,
             ClusterCommands::Validate => {

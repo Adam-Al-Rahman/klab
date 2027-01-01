@@ -120,7 +120,26 @@ pub fn not_ready(pods: &[JsonValue], running: Option<&HashSet<String>>) -> Vec<S
         })
         .map(|pod| {
             let text = |key: &str| pod["metadata"][key].as_str().unwrap_or("?").to_owned();
-            format!("{}/{}", text("namespace"), text("name"))
+            let full = pod["status"]["conditions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|condition| {
+                    condition["reason"] == "Unschedulable"
+                        && condition["message"]
+                            .as_str()
+                            .is_some_and(|message| message.contains("Insufficient"))
+                });
+            format!(
+                "{}/{}{}",
+                text("namespace"),
+                text("name"),
+                if full {
+                    " (no machine has room for it: lower its cpu or memory, or add a machine with `klab node add`)"
+                } else {
+                    ""
+                }
+            )
         })
         .collect()
 }
@@ -136,6 +155,16 @@ mod tests {
             "status": {"phase": phase, "containerStatuses":
                 [{"ready": ready, "containerID": format!("cri-o://{name}")}]},
         })
+    }
+
+    #[test]
+    fn says_when_the_machines_are_full() {
+        let mut waiting = pod("a", "Pending", false, "ReplicaSet");
+        waiting["status"]["conditions"] = json!([{
+            "type": "PodScheduled", "status": "False", "reason": "Unschedulable",
+            "message": "0/1 nodes are available: 1 Insufficient memory.",
+        }]);
+        assert!(not_ready(&[waiting], None)[0].contains("klab node add"));
     }
 
     #[test]

@@ -44,7 +44,14 @@ pub enum Commands {
     Start,
     /// Stop the platform, databases last. All data is kept.
     Stop(StopArgs),
-    /// Open a service as its administrator. Only this computer can use it.
+    /// The applications of klab.yaml.
+    App {
+        #[command(subcommand)]
+        command: AppCommands,
+    },
+    /// Show what an application writes.
+    Logs(LogsArgs),
+    /// Open a service or an application as its administrator. Only this computer can use it.
     Login(LoginArgs),
     /// The keys of the platform, in ~/.klab-secrets/.
     Secrets {
@@ -79,7 +86,7 @@ pub struct PlanArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct LoginArgs {
-    /// A service that is on in klab.yaml, such as postgres or rustfs.
+    /// A service or an application of klab.yaml, such as postgres or rustfs.
     pub service: String,
 }
 
@@ -101,9 +108,35 @@ pub struct StopArgs {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum AppCommands {
+    /// Show the applications, and how many copies are ready.
+    List,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct LogsArgs {
+    /// An application of klab.yaml.
+    pub app: String,
+    /// Keep showing new lines.
+    #[arg(short, long)]
+    pub follow: bool,
+}
+
+#[derive(Debug, Subcommand)]
 pub enum SecretsCommands {
     /// Make the keys that are missing. `klab up` does this too.
     Create,
+    /// Give an application a secret, such as the key of a payment service.
+    /// klab asks for the value; it is never an argument.
+    Set(SecretsSetArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct SecretsSetArgs {
+    /// An application of klab.yaml.
+    pub app: String,
+    /// The name of the environment variable, such as STRIPE_KEY.
+    pub name: String,
 }
 
 #[derive(Debug, Subcommand)]

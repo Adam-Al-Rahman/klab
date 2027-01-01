@@ -9,47 +9,32 @@ use std::{
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
-use crate::{kubectl::Kubectl, platform::Platform, secrets::Store};
+use crate::{apps, kubectl::Kubectl, platform::Platform, secrets::Store};
 
 const REPOSITORY: &str = "https://github.com/Adam-Al-Rahman/kubernetes-orchestration.git";
 
 /// The tested version of the modules. A commit cannot be changed afterwards.
-const MODULES: &str = "b8d8e3fa76131cf86de3386878322044f86774ab";
+const MODULES: &str = "764db5460c237e18d57a1c8d75fd536525269f22";
 
 const LIMIT: Duration = Duration::from_secs(1200);
 
 /// What Flux has to install, as one object. Flux removes what disappears from it.
-pub fn manifest(platform: &Platform) -> Value {
+pub fn manifest(platform: &Platform, store: &mut Store) -> Result<Value> {
     let commit = platform.overrides.modules.as_deref().unwrap_or(MODULES);
-    let mut resources = vec![json!({
-        "apiVersion": "source.toolkit.fluxcd.io/v1",
-        "kind": "GitRepository",
-        "metadata": {"name": "modules", "namespace": "flux-system"},
-        "spec": {"interval": "1h", "url": REPOSITORY, "ref": {"commit": commit}},
-    })];
-    for name in std::iter::once("base").chain(platform.services.enabled()) {
-        let depends = if name == "base" {
-            json!([])
-        } else {
-            json!([{"name": "base"}])
-        };
-        resources.push(json!({
-            "apiVersion": "kustomize.toolkit.fluxcd.io/v1",
-            "kind": "Kustomization",
-            "metadata": {"name": name, "namespace": "flux-system"},
-            "spec": {
-                "dependsOn": depends,
-                "interval": "1h",
-                "retryInterval": "1m",
-                "timeout": "15m",
-                "path": format!("./modules/{name}"),
-                "prune": true,
-                "sourceRef": {"kind": "GitRepository", "name": "modules"},
-                "wait": true,
-            },
-        }));
+    let mut resources = vec![
+        json!({
+            "apiVersion": "source.toolkit.fluxcd.io/v1",
+            "kind": "GitRepository",
+            "metadata": {"name": "modules", "namespace": "flux-system"},
+            "spec": {"interval": "1h", "url": REPOSITORY, "ref": {"commit": commit}},
+        }),
+        kustomization("base", "base", json!([])),
+    ];
+    for name in platform.services.enabled() {
+        resources.push(kustomization(name, name, json!([{"name": "base"}])));
     }
-    json!({
+    resources.extend(apps::manifests(platform, store)?);
+    Ok(json!({
         "apiVersion": "fluxcd.controlplane.io/v1",
         "kind": "ResourceSet",
         "metadata": {
@@ -58,13 +43,31 @@ pub fn manifest(platform: &Platform) -> Value {
             "annotations": {"fluxcd.controlplane.io/reconcileEvery": "1h"},
         },
         "spec": {"resources": resources},
+    }))
+}
+
+pub fn kustomization(name: &str, module: &str, depends: Value) -> Value {
+    json!({
+        "apiVersion": "kustomize.toolkit.fluxcd.io/v1",
+        "kind": "Kustomization",
+        "metadata": {"name": name, "namespace": "flux-system"},
+        "spec": {
+            "dependsOn": depends,
+            "interval": "1h",
+            "retryInterval": "1m",
+            "timeout": "15m",
+            "path": format!("./modules/{module}"),
+            "prune": true,
+            "sourceRef": {"kind": "GitRepository", "name": "modules"},
+            "wait": true,
+        },
     })
 }
 
 /// The services in an earlier manifest.
 pub fn installed(manifest: &Value) -> Vec<String> {
     resources(manifest, "Kustomization")
-        .filter(|name| *name != "base")
+        .filter(|name| *name != "base" && !name.starts_with("app-"))
         .map(str::to_owned)
         .collect()
 }
@@ -99,21 +102,29 @@ fn credentials(platform: &Platform, store: &mut Store) -> Result<Vec<Value>> {
             )],
             _ => vec![],
         };
-        objects.push(namespace(service, json!({})));
+        objects.push(namespace(service));
         for (name, data) in secrets {
             objects.push(secret(service, name, data));
         }
     }
+    for (name, app) in &platform.apps {
+        objects.extend(apps::credentials(name, app, store)?);
+    }
     Ok(objects)
 }
 
-fn namespace(name: &str, labels: Value) -> Value {
-    let mut labels = labels;
-    labels["pod-security.kubernetes.io/enforce"] = "restricted".into();
-    json!({"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": name, "labels": labels}})
+pub fn namespace(name: &str) -> Value {
+    json!({
+        "apiVersion": "v1",
+        "kind": "Namespace",
+        "metadata": {
+            "name": name,
+            "labels": {"pod-security.kubernetes.io/enforce": "restricted"},
+        },
+    })
 }
 
-fn secret(namespace: &str, name: &str, data: Value) -> Value {
+pub fn secret(namespace: &str, name: &str, data: Value) -> Value {
     json!({
         "apiVersion": "v1",
         "kind": "Secret",
@@ -146,7 +157,7 @@ pub fn apply(kubectl: &Kubectl, platform: &Platform, store: &mut Store) -> Resul
         kubectl,
         &json!({"apiVersion": "v1", "kind": "List", "items": objects}),
     )?;
-    let manifest = manifest(platform);
+    let manifest = manifest(platform, store)?;
     send(kubectl, &manifest)?;
     let mut shown = Vec::new();
     wait(end, "the services", || {
@@ -235,10 +246,87 @@ fn wait(end: Instant, what: &str, mut look: impl FnMut() -> Result<Vec<String>>)
     }
 }
 
+/// How busy PostgreSQL is, and what to do when it holds everything else back.
+pub fn database_load(kubectl: &Kubectl) -> Result<String> {
+    let clusters = kubectl.items_in("postgres", "clusters.postgresql.cnpg.io")?;
+    let cluster = clusters.first().context("PostgreSQL is not installed")?;
+    let primary = cluster["status"]["currentPrimary"]
+        .as_str()
+        .context("PostgreSQL has no primary yet")?;
+    let query = "select count(*) || ' ' || current_setting('max_connections') from pg_stat_activity where backend_type = 'client backend'";
+    let answer = kubectl.read(&[
+        "-n", "postgres", "exec", primary, "-c", "postgres", "--", "psql", "-Atc", query,
+    ])?;
+    let (used, most) = answer
+        .trim()
+        .split_once(' ')
+        .context("reading connections")?;
+    let (used, most): (u32, u32) = (used.parse()?, most.parse()?);
+    let usage: Value = serde_json::from_str(&kubectl.read(&[
+        "get",
+        "--raw",
+        &format!("/apis/metrics.k8s.io/v1beta1/namespaces/postgres/pods/{primary}"),
+    ])?)?;
+    let busy: f64 = usage["containers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|container| cores(container["usage"]["cpu"].as_str()?))
+        .sum();
+    let limit = cluster["spec"]["resources"]["limits"]["cpu"]
+        .as_str()
+        .and_then(cores)
+        .context("PostgreSQL has no processor limit")?;
+    Ok(describe_load(used, most, busy, limit))
+}
+
+fn describe_load(used: u32, most: u32, busy: f64, limit: f64) -> String {
+    let mut text =
+        format!("PostgreSQL: {used} of {most} connections, {busy:.1} of {limit:.1} processors");
+    if used * 10 >= most * 8 {
+        text += "\n  It is running out of connections. More copies of an application make this worse: use fewer connections in each copy.";
+    }
+    if busy >= limit * 0.8 {
+        text += "\n  It is the bottleneck. More copies of an application do not help: look for slow queries with `klab login postgres`.";
+    }
+    text
+}
+
+/// Kubernetes writes processors as 2, 250m or 1234567n.
+fn cores(text: &str) -> Option<f64> {
+    let (number, unit) = match text.strip_suffix(['m', 'u', 'n']) {
+        Some(number) => (number, text.chars().last()?),
+        None => (text, ' '),
+    };
+    let divisor = match unit {
+        'm' => 1e3,
+        'u' => 1e6,
+        'n' => 1e9,
+        _ => 1.0,
+    };
+    Some(number.parse::<f64>().ok()? / divisor)
+}
+
 /// Open a service for the person at this computer, and for nobody else.
 pub fn login(kubectl: &Kubectl, platform: &Platform, store: &mut Store, name: &str) -> Result<()> {
+    if let Some(app) = platform.apps.get(name) {
+        println!(
+            "http://localhost:{}\n\nOnly this computer can open it. Ctrl-C closes it.",
+            app.port
+        );
+        kubectl.show(&[
+            "-n",
+            &format!("app-{name}"),
+            "port-forward",
+            "--address=127.0.0.1",
+            "service/app",
+            &format!("{}:80", app.port),
+        ])?;
+        return Ok(());
+    }
     if !platform.services.enabled().any(|service| service == name) {
-        let on: Vec<&str> = platform.services.enabled().collect();
+        let mut on: Vec<&str> = platform.services.enabled().collect();
+        on.extend(platform.apps.keys().map(String::as_str));
         bail!("{name} is not on in klab.yaml. On are: {}", on.join(", "));
     }
     match name {
@@ -283,6 +371,11 @@ pub fn login(kubectl: &Kubectl, platform: &Platform, store: &mut Store, name: &s
 mod tests {
     use super::*;
 
+    fn listed(platform: &Platform) -> Value {
+        let folder = tempfile::tempdir().unwrap();
+        manifest(platform, &mut Store::open(folder.path()).unwrap()).unwrap()
+    }
+
     fn platform(services: &str) -> Platform {
         Platform::parse(&format!(
             "name: lab\nnodes: [{{host: local}}]\nservices: {services}"
@@ -292,7 +385,7 @@ mod tests {
 
     #[test]
     fn only_enabled_services_are_installed() {
-        let manifest = manifest(&platform("{postgres: on, rustfs: off}"));
+        let manifest = listed(&platform("{postgres: on, rustfs: off}"));
         assert_eq!(installed(&manifest), ["postgres"]);
         let commit = &manifest["spec"]["resources"][0]["spec"]["ref"]["commit"];
         assert_eq!(commit.as_str().unwrap().len(), 40);
@@ -308,12 +401,25 @@ mod tests {
         assert!(secrets
             .iter()
             .any(|item| item.to_string().contains(&password)));
-        assert!(!manifest(&platform).to_string().contains(&password));
+        assert!(!manifest(&platform, &mut store)
+            .unwrap()
+            .to_string()
+            .contains(&password));
+    }
+
+    #[test]
+    fn says_when_the_database_is_the_bottleneck() {
+        assert_eq!(cores("250m"), Some(0.25));
+        assert_eq!(cores("500000000n"), Some(0.5));
+        assert_eq!(cores("2"), Some(2.0));
+        assert!(!describe_load(10, 100, 0.2, 2.0).contains('\n'));
+        assert!(describe_load(90, 100, 0.2, 2.0).contains("connections. More"));
+        assert!(describe_load(10, 100, 1.9, 2.0).contains("bottleneck"));
     }
 
     #[test]
     fn ready_means_this_version_is_ready() {
-        let manifest = manifest(&platform("{}"));
+        let manifest = listed(&platform("{}"));
         let commit = MODULES;
         let base = |revision: &str, status: &str| {
             json!({

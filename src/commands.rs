@@ -2,7 +2,7 @@
 
 use std::{
     fs,
-    io::{ErrorKind, Write},
+    io::{ErrorKind, IsTerminal, Write},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::Duration,
@@ -12,9 +12,10 @@ use anyhow::{bail, Context, Result};
 
 use crate::{
     app::{confirm_or_require_yes, reconcile, survey, target_from_host},
+    apps,
     cli::{
-        GpuMode, InitArgs, LoginArgs, NodeAddArgs, NodeRemoveArgs, NodeRole, PlanArgs, StopArgs,
-        UpArgs,
+        GpuMode, InitArgs, LoginArgs, LogsArgs, NodeAddArgs, NodeRemoveArgs, NodeRole, PlanArgs,
+        SecretsSetArgs, StopArgs, UpArgs,
     },
     config::{
         append_list_item, atomic_write_with_backup, remove_list_item, yaml_quote, ClusterFile,
@@ -119,6 +120,67 @@ pub fn login(file: &Path, args: &LoginArgs) -> Result<()> {
     let kubectl = Kubectl::connect(&paths.config, &cluster)?;
     let mut store = secrets::Store::open(&paths.secrets)?;
     services::login(&kubectl, &platform, &mut store, &args.service)
+}
+
+pub fn list_apps(file: &Path) -> Result<()> {
+    let platform = Platform::load(file)?;
+    let (paths, cluster) = existing(file)?;
+    apps::list(&Kubectl::connect(&paths.config, &cluster)?, &platform)
+}
+
+pub fn logs(file: &Path, args: &LogsArgs) -> Result<()> {
+    find_app(&Platform::load(file)?, &args.app)?;
+    let (paths, cluster) = existing(file)?;
+    let namespace = format!("app-{}", args.app);
+    let mut arguments = vec![
+        "-n",
+        &namespace,
+        "logs",
+        "--selector=app.kubernetes.io/name=app",
+        "--prefix",
+        "--tail=200",
+        "--max-log-requests=50",
+    ];
+    if args.follow {
+        arguments.push("--follow");
+    }
+    Kubectl::connect(&paths.config, &cluster)?.show(&arguments)?;
+    Ok(())
+}
+
+pub fn set_secret(file: &Path, args: &SecretsSetArgs) -> Result<()> {
+    let platform = Platform::load(file)?;
+    find_app(&platform, &args.app)?;
+    apps::check_variable(&args.name)?;
+    let paths = Paths::new(file, &platform.name)?;
+    if !paths.secrets.exists() {
+        bail!("there are no keys yet. Make them with: klab secrets create");
+    }
+    let value = if std::io::stdin().is_terminal() {
+        rpassword::prompt_password(format!("{} (not shown): ", args.name))?
+    } else {
+        std::io::read_to_string(std::io::stdin())?
+    };
+    let value = value.trim_end_matches(['\r', '\n']);
+    if value.is_empty() {
+        bail!("the value is empty. Nothing was changed");
+    }
+    let mut store = secrets::Store::open(&paths.secrets)?;
+    store.set_app_secret(&args.app, &args.name, value);
+    store.save()?;
+    println!("Saved. Hand it to {} with: klab up", args.app);
+    Ok(())
+}
+
+fn find_app(platform: &Platform, name: &str) -> Result<()> {
+    if !platform.apps.contains_key(name) {
+        let names: Vec<&str> = platform.apps.keys().map(String::as_str).collect();
+        bail!(
+            "klab.yaml has no application {name:?}. It has: {}",
+            names.join(", ")
+        );
+    }
+    Ok(())
 }
 
 pub fn create_secrets(file: &Path) -> Result<()> {
@@ -264,6 +326,16 @@ pub fn status(file: &Path) -> Result<()> {
         println!("\nAll applications are ready.");
     } else {
         println!("\nNot ready:\n  {}", waiting.join("\n  "));
+    }
+    if Platform::load(file)?
+        .services
+        .enabled()
+        .any(|name| name == "postgres")
+    {
+        match services::database_load(&kubectl) {
+            Ok(load) => println!("{load}"),
+            Err(error) => println!("PostgreSQL: unknown ({error:#})"),
+        }
     }
     Ok(())
 }
@@ -453,7 +525,9 @@ impl Change {
             check_change(current, &ClusterFile::parse(&new)?)?;
         }
         let old_services = read_if_exists(&paths.services)?;
-        let new_services = serde_yaml::to_string(&services::manifest(&platform))?;
+        // Only looking: passwords made here are not saved, so `klab plan` changes nothing.
+        let mut store = secrets::Store::open(&paths.secrets)?;
+        let new_services = serde_yaml::to_string(&services::manifest(&platform, &mut store)?)?;
         Ok(Self {
             platform,
             old_services,
@@ -596,7 +670,10 @@ impl Change {
         result?;
         let kubectl = Kubectl::connect(&self.paths.config, &cluster)?;
         let mut store = secrets::Store::open(&self.paths.secrets)?;
-        write(&self.paths.services, &self.new_services)?;
+        write(
+            &self.paths.services,
+            &serde_yaml::to_string(&services::manifest(&self.platform, &mut store)?)?,
+        )?;
         services::apply(&kubectl, &self.platform, &mut store)?;
         fs::remove_file(&self.paths.pending).context("noting that the work is finished")?;
         println!(

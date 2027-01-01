@@ -195,7 +195,7 @@ pub fn ensure_kubectl(kubernetes_version: &str) -> Result<PathBuf> {
         if executable_version(&path, "kubectl").as_deref() == Some(requested.as_str()) {
             return Ok(path);
         }
-        tracing::warn!(path = %path.display(), required = %requested, "PATH kubectl version differs from the cluster; using a version-matched managed binary");
+        tracing::debug!(path = %path.display(), required = %requested, "PATH kubectl version differs from the cluster; using a version-matched managed binary");
     }
     install_kubectl(kubernetes_version)
 }

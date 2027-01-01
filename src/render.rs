@@ -401,7 +401,11 @@ fn children(value: &Value) -> Option<BTreeMap<String, Value>> {
                     let name = ["hostname", "name"]
                         .iter()
                         .find_map(|key| item.get(*key)?.as_str().map(str::to_owned))
-                        .or_else(|| Some(item.get("metadata")?.get("name")?.as_str()?.to_owned()));
+                        .or_else(|| {
+                            // Objects of different kinds may share a name.
+                            let name = item.get("metadata")?.get("name")?.as_str()?;
+                            Some(format!("{name}/{}", item.get("kind")?.as_str()?))
+                        });
                     (name.unwrap_or_else(|| index.to_string()), item.clone())
                 })
                 .collect(),
@@ -548,6 +552,21 @@ pub(crate) mod tests {
         );
         let wrong = rendered("overrides: {charts: {opnebs: {version: '1'}}}", &machines);
         assert!(wrong.unwrap_err().to_string().contains("openebs"));
+    }
+
+    #[test]
+    fn objects_with_the_same_name_are_told_apart() {
+        let text = |first: u8, second: u8| {
+            format!("r: [{{kind: A, metadata: {{name: x}}, v: {first}}}, {{kind: B, metadata: {{name: x}}, v: {second}}}]")
+        };
+        assert_eq!(
+            differences(&text(1, 1), &text(2, 1)).unwrap(),
+            ["~ r.x/A.v: 1 -> 2"]
+        );
+        assert_eq!(
+            differences(&text(1, 1), &text(1, 2)).unwrap(),
+            ["~ r.x/B.v: 1 -> 2"]
+        );
     }
 
     #[test]

@@ -57,6 +57,12 @@ nodes:
 services:                  # what is not mentioned is off
   postgres: on             # databases, run by CloudNativePG
   rustfs: on               # S3 storage for files
+apps:
+  shop:
+    image: ghcr.io/me/shop:1.4.0
+    port: 3000
+    uses: [postgres, valkey, rustfs]
+    scale: {min: 1, max: 5}
 overrides:                 # only for urgent fixes
   kubernetes: v1.36.8+k0s.0
   charts:
@@ -67,6 +73,8 @@ overrides:                 # only for urgent fixes
 |---|---|
 | `klab status` | Shows the nodes, and the applications that are not ready |
 | `klab login SERVICE` | Opens a service as its administrator: a database prompt, or a website that only your computer can open |
+| `klab app list`, `klab logs APP` | Shows the applications, and what one of them writes |
+| `klab secrets set APP NAME` | Gives an application a secret, such as the key of a payment service. klab asks for the value |
 | `klab stop`, `klab start` | Stops everything, databases last, and starts it again. Data is kept |
 | `klab node add HOST --role worker` | Writes the machine into `klab.yaml` and adds it to the cluster |
 | `klab node remove NODE` | Moves the containers away, then removes the machine from both |
@@ -78,6 +86,29 @@ All commands are safe to repeat. Commands that change machines ask first; `--yes
 **Keys:** they are in `~/.klab-secrets/<name>/`, readable by you only, and never in Git. Keep a copy outside the machine: without it, a backup of the cluster cannot be read. klab refuses to work with a missing or different key instead of making the cluster's passwords unreadable.
 
 **Services:** each one is a module in [kubernetes-orchestration](https://github.com/Adam-Al-Rahman/kubernetes-orchestration/tree/main/modules), which Flux installs from the exact commit that this version of klab was tested with. klab makes their passwords. Turning off a service that is installed needs `klab up --remove SERVICE`, because its data goes too.
+
+**Applications:** each gets its own closed part of the cluster. klab starts more copies, up to `max`, when they are busy, and replaces a version only when the new one answers.
+
+| `uses` | The application gets | Variables |
+|---|---|---|
+| `postgres` | Its own database and user | `DATABASE_URL`, encrypted and with a checked certificate |
+| `valkey` | Its own small Valkey | `VALKEY_URL`, and the same as `REDIS_URL` |
+| `rustfs` | Its own bucket, and a user for only this bucket | `S3_BUCKET` and the `AWS_` variables that S3 libraries read by themselves. Turn on "path style" in the library |
+
+`PORT` is always set. Optional settings:
+
+| Setting | Meaning | Default |
+|---|---|---|
+| `health` | Path that answers 200 when the application works | `/` |
+| `env` | More variables, not secret | none |
+| `cpu`, `memory` | What a copy normally needs, and its memory limit | `100m`, `256Mi` |
+| `internet` | May open HTTPS connections to the internet | `false` |
+| `command` | Instead of the command of the image, as a list | the image's |
+| `user` | User number, for an image that would run as root. Root is refused | the image's |
+
+Removing an application from `klab.yaml` removes it from the cluster, but keeps its database and its bucket.
+
+`klab status` says when no machine has room for another copy, and when PostgreSQL is the bottleneck.
 
 **Generated files:** klab keeps the k0sctl configuration and the login of the cluster in `.klab/`, which Git ignores. Do not edit them. `klab plan --full` prints the configuration.
 

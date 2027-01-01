@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_yaml::{Mapping, Value};
 
 use crate::{
+    apps::App,
     cli::{GpuMode, NodeRole},
     ssh::LOCAL,
 };
@@ -23,6 +24,8 @@ pub struct Platform {
     pub nodes: Vec<Node>,
     #[serde(default)]
     pub services: Services,
+    #[serde(default)]
+    pub apps: BTreeMap<String, App>,
     #[serde(default)]
     pub overrides: Overrides,
 }
@@ -168,6 +171,10 @@ impl Platform {
             .all(|node| self.role(node) == NodeRole::Controller)
         {
             bail!("no machine can run containers: add a worker, or use the role controller+worker");
+        }
+        let on: Vec<&str> = self.services.enabled().collect();
+        for (name, app) in &self.apps {
+            app.validate(name, &on)?;
         }
         if let Some(commit) = &self.overrides.modules {
             if commit.len() != 40 || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {

@@ -139,6 +139,32 @@ impl Store {
         Ok(password)
     }
 
+    /// A secret of an application that only its owner knows, such as the key of
+    /// a payment service.
+    pub fn set_app_secret(&mut self, app: &str, name: &str, value: &str) {
+        self.passwords
+            .insert(format!("app/{app}/{name}"), value.to_owned());
+        self.changed = true;
+    }
+
+    pub fn app_secrets(&self, app: &str) -> BTreeMap<&str, &str> {
+        let start = format!("app/{app}/");
+        self.passwords
+            .iter()
+            .filter_map(|(key, value)| Some((key.strip_prefix(&start)?, value.as_str())))
+            .collect()
+    }
+
+    /// Changes when the text changes, and cannot be used to guess the text.
+    pub fn fingerprint(&mut self, text: &str) -> Result<String> {
+        let key = self.password("fingerprint")?;
+        // Hashing twice, each time with the key, is how HMAC prevents forgery.
+        let inner = Sha256::digest(format!("{key}{text}"));
+        Ok(hex(
+            &Sha256::digest([key.as_bytes(), &inner[..]].concat())[..8]
+        ))
+    }
+
     pub fn save(&mut self) -> Result<()> {
         if self.changed {
             write_private(
