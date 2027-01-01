@@ -10,6 +10,7 @@ arch=$(dpkg --print-architecture)
 for tool in pebble pebble-challtestsrv; do
   curl -fsSL "https://github.com/letsencrypt/pebble/releases/download/v2.10.3/$tool-linux-$arch.tar.gz" | tar xz --strip-components=3
 done
+chmod +x pebble pebble-challtestsrv
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout ca.key -out ca.crt -days 2 -subj /CN=test 2>/dev/null
 openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout pebble.key -out pebble.csr -subj /CN=pebble 2>/dev/null
 openssl x509 -req -in pebble.csr -CA ca.crt -CAkey ca.key -days 2 -out pebble.crt -extfile <(echo "subjectAltName=IP:$address,IP:127.0.0.1") 2>/dev/null
