@@ -539,6 +539,9 @@ impl Change {
             run_remote_script(node, "for unit in k0scontroller k0sworker; do if systemctl cat $unit.service >/dev/null 2>&1; then systemctl disable -q $unit.service crio.service; fi; done\n", true)?;
         }
         result?;
+        let kubectl = Kubectl::connect(&self.paths.config, &cluster)?;
+        // After a stop, the containers may still be starting.
+        power::wait_until_ready(&kubectl, &targets(&cluster)?)?;
         fs::remove_file(&self.paths.pending).context("noting that the work is finished")?;
         println!(
             "\n{} is ready. Test it any time with: klab verify",
