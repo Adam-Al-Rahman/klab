@@ -6,6 +6,10 @@ use std::{
 
 use anyhow::{anyhow, bail, Context, Result};
 
+/// The address of the machine that klab itself runs on. Commands start there
+/// directly, so it needs no SSH server and no key.
+pub const LOCAL: &str = "local";
+
 #[derive(Debug, Clone)]
 pub struct SshTarget {
     /// The host token used for the actual OpenSSH connection. For a new node
@@ -26,6 +30,30 @@ pub struct ResolvedSshTarget {
 }
 
 impl SshTarget {
+    pub fn local() -> Self {
+        Self {
+            address: LOCAL.to_owned(),
+            user: LOCAL.to_owned(),
+            port: 22,
+            identity: None,
+            accept_new_host_keys: false,
+            connect_timeout: 10,
+        }
+    }
+
+    /// For messages.
+    pub fn name(&self) -> String {
+        if self.is_local() {
+            "this machine".to_owned()
+        } else {
+            format!("{}@{}", self.user, self.address)
+        }
+    }
+
+    pub fn is_local(&self) -> bool {
+        self.address == LOCAL
+    }
+
     pub fn validate(&self) -> Result<()> {
         validate_ssh_token(&self.address, "SSH address")?;
         validate_ssh_token(&self.user, "SSH username")?;
@@ -199,8 +227,7 @@ fn validate_ssh_token(value: &str, field: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn run_remote_script(target: &SshTarget, script: &str, privileged: bool) -> Result<String> {
-    target.validate()?;
+fn ssh_command(target: &SshTarget) -> Command {
     let mut command = Command::new("ssh");
     command
         .arg("-T")
@@ -225,22 +252,34 @@ pub fn run_remote_script(target: &SshTarget, script: &str, privileged: bool) -> 
         command.arg("-i").arg(expand_home(identity));
         command.arg("-o").arg("IdentitiesOnly=yes");
     }
+    command.arg(format!("{}@{}", target.user, target.address));
+    command
+}
 
-    let remote = format!("{}@{}", target.user, target.address);
+pub fn run_remote_script(target: &SshTarget, script: &str, privileged: bool) -> Result<String> {
+    target.validate()?;
     let remote_command = if privileged {
         "if [ \"$(id -u)\" -eq 0 ]; then if command -v flock >/dev/null 2>&1; then mkdir -p /run/lock || exit; exec 9>/run/lock/klab-provision.lock; flock -n 9 || { echo 'another klab provisioning operation holds the remote node lock' >&2; exit 75; }; exec bash -s; else exec bash -s; fi; else if command -v flock >/dev/null 2>&1; then sudo -n mkdir -p /run/lock || exit; sudo -n bash -c 'exec 9>/run/lock/klab-provision.lock; flock -n 9 || { echo \"another klab provisioning operation holds the remote node lock\" >&2; exit 75; }; exec bash -s'; else exec sudo -n bash -s; fi; fi"
     } else {
         "exec bash -s"
     };
 
+    let mut command = if target.is_local() {
+        let mut command = Command::new("bash");
+        command.arg("-c");
+        command
+    } else {
+        ssh_command(target)
+    };
     let mut child = command
-        .arg(remote)
         .arg(remote_command)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .context("starting OpenSSH client; install openssh-client locally")?;
+        .context(
+            "starting a shell on the machine; for other machines, install openssh-client here",
+        )?;
 
     // The remote side can stop reading early, for example when sudo or the
     // login fails. Report its own error instead of our broken pipe.
@@ -256,9 +295,8 @@ pub fn run_remote_script(target: &SshTarget, script: &str, privileged: bool) -> 
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
         return Err(anyhow!(
-            "SSH command failed for {}@{} ({}): {}{}",
-            target.user,
-            target.address,
+            "a command failed on {} ({}): {}{}",
+            target.name(),
             output.status,
             stderr.trim(),
             if stdout.trim().is_empty() {

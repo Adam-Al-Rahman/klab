@@ -39,6 +39,122 @@ To create the same platform on any machine, keep a template in Git and pass it w
 
 The address must not change later. klab warns when it was given out by DHCP: reserve it in your router or cloud network.
 
+## One file: klab.yaml
+
+```bash
+klab init        # writes klab.yaml for this machine
+klab plan        # shows what would change, and changes nothing
+klab up          # creates the cluster, or changes or repairs it
+klab verify      # tests that it works and is closed to outsiders
+```
+
+```yaml
+name: platform
+nodes:
+  - host: local            # this machine; needs no SSH. Or an IP address or SSH name
+    role: controller+worker
+    gpu: auto              # none: do not use the GPU
+services:                  # what is not mentioned is off
+  postgres: on             # databases, run by CloudNativePG
+  rustfs: on               # S3 storage for files
+  forgejo: off             # Git, issues and packages
+  monitoring: off          # measurements, alerts and dashboards
+  infisical: off           # a place for the secrets of a team
+apps:
+  shop:
+    image: ghcr.io/me/shop:1.4.0
+    port: 3000
+    uses: [postgres, valkey, rustfs]
+    scale: {min: 1, max: 5}
+overrides:                 # only for urgent fixes
+  kubernetes: v1.36.8+k0s.0
+  charts:
+    cilium: {values: {hubble: {enabled: false}}}
+```
+
+| Command | What it does |
+|---|---|
+| `klab status` | Shows the nodes, and the applications that are not ready |
+| `klab login SERVICE` | Opens a service as its administrator: a database prompt, or a website that only your computer can open |
+| `klab app list`, `klab logs APP` | Shows the applications, and what one of them writes |
+| `klab secrets set APP NAME` | Gives an application a secret, such as the key of a payment service. klab asks for the value |
+| `klab upgrade` | Moves to the versions of this klab, step by step, and stops at the first problem |
+| `klab stop`, `klab start` | Stops everything, databases last, and starts it again. Data is kept |
+| `klab node add HOST --role worker` | Writes the machine into `klab.yaml` and adds it to the cluster |
+| `klab node remove NODE` | Moves the containers away, then removes the machine from both |
+| `klab node list` | Lists the machines |
+| `klab secrets create` | Makes the keys of the platform. `klab up` does this too |
+
+All commands are safe to repeat. Commands that change machines ask first; `--yes` skips the question.
+
+**Keys:** they are in `~/.klab-secrets/<name>/`, readable by you only, and never in Git. Keep a copy outside the machine: without it, a backup of the cluster cannot be read. klab refuses to work with a missing or different key instead of making the cluster's passwords unreadable.
+
+**Services:** each one is a module in [kubernetes-orchestration](https://github.com/Adam-Al-Rahman/kubernetes-orchestration/tree/main/modules), which Flux installs from the exact commit that this version of klab was tested with. klab makes their passwords. Turning off a service that is installed needs `klab up --remove SERVICE`, because its data goes too.
+
+**Applications:** each gets its own closed part of the cluster. klab starts more copies, up to `max`, when they are busy, and replaces a version only when the new one answers.
+
+| `uses` | The application gets | Variables |
+|---|---|---|
+| `postgres` | Its own database and user | `DATABASE_URL`, encrypted and with a checked certificate |
+| `valkey` | Its own small Valkey | `VALKEY_URL`, and the same as `REDIS_URL` |
+| `rustfs` | Its own bucket, and a user for only this bucket | `S3_BUCKET` and the `AWS_` variables that S3 libraries read by themselves. Turn on "path style" in the library |
+
+`PORT` is always set. Optional settings:
+
+| Setting | Meaning | Default |
+|---|---|---|
+| `health` | Path that answers 200 when the application works | `/` |
+| `env` | More variables, not secret | none |
+| `cpu`, `memory` | What a copy normally needs, and its memory limit | `100m`, `256Mi` |
+| `internet` | May open HTTPS connections to the internet | `false` |
+| `command` | Instead of the command of the image, as a list | the image's |
+| `user` | User number, for an image that would run as root. Root is refused | the image's |
+
+Removing an application from `klab.yaml` removes it from the cluster, but keeps its database and its bucket.
+
+`klab status` says when no machine has room for another copy, and when PostgreSQL is the bottleneck.
+
+**Public access:** nothing can be reached from the internet unless it has a `domain`:
+
+```yaml
+apps:
+  shop:
+    domain: shop.example.com
+    login: /login            # ten tries a minute for each visitor
+services:
+  forgejo: {domain: git.example.com}
+certificates: {email: you@example.com}
+```
+
+`klab up` then opens the ports 80 and 443 on one machine, gets certificates from Let's Encrypt and renews them. Two steps are yours: point the domain at that machine (`klab up` shows its address), and let both ports through at your provider or router. All visitors enter through that one machine: while it is off, the websites are too.
+
+**Builds:** with `forgejo: {domain: git.example.com, builds: on}`, a push to Forgejo can build an image. Each job gets a throwaway container without root, which reaches Forgejo and the internet, but none of your services. Without jobs, no container runs. In the repository, save a Forgejo token that may write packages as the secret `REGISTRY_TOKEN`, and add `.forgejo/workflows/build.yaml`:
+
+```yaml
+on: {push: {branches: [main]}}
+jobs:
+  build:
+    runs-on: linux
+    steps:
+      - uses: actions/checkout@v4
+      - run: build-image my-team/shop:${{ github.sha }}
+        env:
+          REGISTRY_USER: my-name
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+```
+
+Then write `image: git.example.com/my-team/shop:COMMIT` in `klab.yaml` and run `klab up`, which also gives the application a login to fetch it. A build does not change a running application by itself.
+
+**Upgrades:** each klab release brings tested versions of everything. Install it, look at `klab plan`, and run `klab upgrade`. It checks the platform, keeps a copy of the cluster's state (on the controller, in `/var/lib/klab/before-upgrade`) and of all databases (in `.klab/before-upgrade`), replaces one machine after the other, and checks again. It stops at the first problem; running it again continues. With one machine, applications pause while Kubernetes and the database restart.
+
+**Several machines:** give each a `role` in `klab.yaml`, or use `klab node add`. Traffic between them is then encrypted. With two machines for containers, PostgreSQL keeps a second copy on the other machine, which takes over when the first one fails, and applications move by themselves. Files in RustFS and the cache of an application live on one machine: when it fails, they wait until it is back.
+
+**Generated files:** klab keeps the k0sctl configuration and the login of the cluster in `.klab/`, which Git ignores. Do not edit them. `klab plan --full` prints the configuration.
+
+**Other machines:** klab uses your SSH configuration. Log in once with `ssh HOST` first, so that SSH knows the machine, and make sure that user is root or may use `sudo` without a password. For a machine you can also set `address` (when klab picks the wrong one), `user`, `port` and `key`, and `shared: true` (a GPU worker that also runs ordinary containers).
+
+The commands below work from your own `k0sctl.yaml` instead. They are used when there is no `klab.yaml`, or with `--config FILE`.
+
 ## The operator interface
 
 For a running cluster, node addition is one command. The target may be omitted only when `klab` is running inside the new target node itself; otherwise specify its SSH host or alias:

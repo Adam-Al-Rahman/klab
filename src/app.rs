@@ -8,8 +8,8 @@ use anyhow::{bail, Context, Result};
 
 use crate::{
     cli::{
-        Accelerator, Cli, ClusterCommands, Commands, ConfirmArgs, NodeAddArgs, NodeCommands,
-        NodeConnectionArgs,
+        Accelerator, AppCommands, Cli, ClusterCommands, Commands, ConfirmArgs, NodeAddArgs,
+        NodeCommands, NodeConnectionArgs, SecretsCommands,
     },
     config::{
         append_host_preserving_comments_locked, kubernetes_minor, reserve_for_gpu, ClusterFile,
@@ -26,27 +26,65 @@ use crate::{
 };
 
 pub fn run(cli: Cli) -> Result<()> {
+    // Without --config, the nodes of klab.yaml are meant, when there is one.
+    let platform = cli.config.is_none() && cli.file.exists();
+    let config = match cli.config {
+        Some(config) => config,
+        None if platform => crate::commands::k0sctl_config(&cli.file),
+        None => "k0sctl.yaml".into(),
+    };
     match cli.command {
+        Commands::Init(args) => crate::commands::init(&cli.file, &args)?,
+        Commands::Plan(args) => crate::commands::plan(&cli.file, &args)?,
+        Commands::Up(args) => crate::commands::up(&cli.file, &args)?,
+        Commands::Status => crate::commands::status(&cli.file)?,
+        Commands::Verify => crate::commands::verify(&cli.file)?,
+        Commands::Start => crate::commands::start(&cli.file)?,
+        Commands::Stop(args) => crate::commands::stop(&cli.file, &args)?,
+        Commands::Login(args) => crate::commands::login(&cli.file, &args)?,
+        Commands::Upgrade(args) => crate::commands::upgrade(&cli.file, &args)?,
+        Commands::App {
+            command: AppCommands::List,
+        } => crate::commands::list_apps(&cli.file)?,
+        Commands::Logs(args) => crate::commands::logs(&cli.file, &args)?,
+        Commands::Secrets { command } => match command {
+            SecretsCommands::Create => crate::commands::create_secrets(&cli.file)?,
+            SecretsCommands::Set(args) => crate::commands::set_secret(&cli.file, &args)?,
+        },
         Commands::Cluster { command } => match command {
-            ClusterCommands::Init(args) => crate::init::init_cluster(&cli.config, &args)?,
+            ClusterCommands::Init(args) => crate::init::init_cluster(&config, &args)?,
             ClusterCommands::Validate => {
-                let cluster = k0sctl::validate_local(&cli.config)?;
+                let cluster = k0sctl::validate_local(&config)?;
                 println!(
                     "Valid k0sctl configuration: {} ({} host(s), Cilium + CRI-O + crun)",
                     cluster.name,
                     cluster.hosts.len()
                 );
             }
-            ClusterCommands::Bootstrap(args) => bootstrap(&cli.config, args)?,
-            ClusterCommands::Apply(args) => apply_cluster(&cli.config, args)?,
-            ClusterCommands::Status => k0sctl::kubectl_status(&cli.config)?,
+            ClusterCommands::Bootstrap(args) | ClusterCommands::Apply(args) => {
+                apply_cluster(&config, args)?
+            }
+            ClusterCommands::Status => k0sctl::kubectl_status(&config)?,
         },
         Commands::Node { command } => match command {
-            NodeCommands::List => list_nodes(&cli.config)?,
+            NodeCommands::List => {
+                if platform {
+                    crate::commands::existing(&cli.file)?;
+                }
+                list_nodes(&config)?
+            }
             NodeCommands::Inspect(args) => inspect_node(&args)?,
-            NodeCommands::Plan(args) => add_node(&cli.config, args, true)?,
-            NodeCommands::Add(args) => add_node(&cli.config, args, false)?,
-            NodeCommands::Remove(args) => crate::remove::remove_node(&cli.config, args)?,
+            NodeCommands::Plan(mut args) if platform => {
+                args.dry_run = true;
+                crate::commands::add_node(&cli.file, &args)?
+            }
+            NodeCommands::Add(args) if platform => crate::commands::add_node(&cli.file, &args)?,
+            NodeCommands::Remove(args) if platform => {
+                crate::commands::remove_node(&cli.file, args)?
+            }
+            NodeCommands::Plan(args) => add_node(&config, args, true)?,
+            NodeCommands::Add(args) => add_node(&config, args, false)?,
+            NodeCommands::Remove(args) => crate::remove::remove_node(&config, args)?,
         },
     }
     Ok(())
@@ -57,13 +95,18 @@ fn list_nodes(config_path: &Path) -> Result<()> {
     println!("CLUSTER {} ({})", cluster.name, cluster.kubernetes_version);
     for host in cluster.hosts {
         println!(
-            "{}\t{}\tprivate={}\tssh={}@{}:{}\taccelerator={}\tordinary-workloads={}",
+            "{}\t{}\tprivate={}\t{}\taccelerator={}\tordinary-workloads={}",
             host.role,
             host.hostname.as_deref().unwrap_or("-"),
             host.private_address,
-            host.ssh_user,
-            host.ssh_address,
-            host.ssh_port,
+            if host.ssh_address == crate::ssh::LOCAL {
+                "this machine".to_owned()
+            } else {
+                format!(
+                    "ssh={}@{}:{}",
+                    host.ssh_user, host.ssh_address, host.ssh_port
+                )
+            },
             host.accelerator.as_deref().unwrap_or("cpu"),
             if host.runs_general_workloads {
                 "yes"
@@ -343,27 +386,17 @@ fn add_node(config_path: &Path, args: NodeAddArgs, plan_only: bool) -> Result<()
     Ok(())
 }
 
-fn bootstrap(config_path: &Path, args: ConfirmArgs) -> Result<()> {
-    // Bootstrap changes every declared host and applies the cluster; keep the
-    // same lock held for the complete transaction. Dry-run remains read-only.
-    let operation_lock_guard = if args.dry_run {
-        None
-    } else {
-        Some(ClusterOperationLock::acquire(
-            config_path,
-            "bootstrap the cluster",
-        )?)
-    };
-    let cluster = k0sctl::validate_local(config_path)?;
-    let stream = kubernetes_minor(&cluster.kubernetes_version)?;
-    if args.dry_run {
-        tooling::require_ssh_client()?;
-    } else {
-        tooling::ensure_ssh_client()?;
-    }
-    let firewall = FirewallConfig::from_cluster(&cluster, None)?;
+/// A declared host with what klab found on it.
+pub(crate) struct Surveyed {
+    host: K0sHost,
+    target: SshTarget,
+    facts: RemoteFacts,
+    accelerator: Accelerator,
+}
 
-    let mut discovered: Vec<(K0sHost, SshTarget, RemoteFacts, Accelerator)> = Vec::new();
+/// Look at every declared host without changing it.
+pub(crate) fn survey(cluster: &ClusterFile) -> Result<Vec<Surveyed>> {
+    let mut surveyed = Vec::with_capacity(cluster.hosts.len());
     for host in cluster.hosts.iter().cloned() {
         let target = target_from_host(&host)?;
         let accelerator = match host.accelerator.as_deref() {
@@ -381,143 +414,84 @@ fn bootstrap(config_path: &Path, args: ConfirmArgs) -> Result<()> {
         facts
             .validate_for(accelerator)
             .with_context(|| format!("host preflight for {}", host.private_address))?;
-        print_facts(&facts);
-        print_plan(&facts, accelerator, &stream)?;
-        discovered.push((host, target, facts, accelerator));
+        surveyed.push(Surveyed {
+            host,
+            target,
+            facts,
+            accelerator,
+        });
     }
-    print_cluster_actions(
-        &cluster,
-        discovered
-            .iter()
-            .any(|(_, _, _, accelerator)| *accelerator == Accelerator::Nvidia),
-    );
+    Ok(surveyed)
+}
 
-    if args.dry_run {
-        println!("\nDry run: no hosts were changed and k0sctl was not invoked.");
-        return Ok(());
-    }
-    confirm_or_require_yes(
-        args.yes,
-        &format!(
-            "Provision {} host(s) and bootstrap cluster {}?",
-            discovered.len(),
-            cluster.name
-        ),
-    )?;
-    // Resolve k0sctl locally before the first remote host mutation.
+/// Prepare every host, run k0sctl, and check the result. Safe to repeat: this
+/// is how a cluster is created, changed and repaired.
+pub(crate) fn reconcile(
+    lock: &ClusterOperationLock,
+    config_path: &Path,
+    cluster: &ClusterFile,
+    hosts: &[Surveyed],
+) -> Result<()> {
+    let stream = kubernetes_minor(&cluster.kubernetes_version)?;
+    let firewall = FirewallConfig::from_cluster(cluster, None)?;
+    // Before the first host is changed.
     k0sctl::ensure_k0sctl()?;
-    let operation_lock = operation_lock_guard
-        .as_ref()
-        .context("internal error: mutating bootstrap has no cluster-operation lock")?;
-
-    // Complete all read-only checks before the first host is changed.
-    for (host, target, facts, accelerator) in &discovered {
-        println!(
-            "\n[WORKSTATION] Provisioning {} ({})...",
-            host.private_address, host.role
-        );
-        let output = provision(target, facts, *accelerator, &stream, &firewall)
-            .with_context(|| format!("provisioning host {}", host.private_address))?;
+    for machine in hosts {
+        let address = &machine.host.private_address;
+        println!("\nPreparing {address} ({})...", machine.host.role);
+        let output = provision(
+            &machine.target,
+            &machine.facts,
+            machine.accelerator,
+            &stream,
+            &firewall,
+        )
+        .with_context(|| format!("preparing host {address}"))?;
         print!("{output}");
     }
-
-    if discovered
-        .iter()
-        .any(|(_, _, _, accelerator)| *accelerator == Accelerator::Nvidia)
-    {
-        crate::config::ensure_nvidia_device_plugin_locked(operation_lock, config_path)?;
-    }
-    println!("\nAll declared hosts passed host provisioning. Invoking k0sctl...");
-    k0sctl::apply_locked(operation_lock, config_path)?;
+    println!("\nAll hosts are ready. Starting k0sctl...");
+    k0sctl::apply_locked(lock, config_path)?;
     k0sctl::verify_cluster_after_apply(config_path, None)
-        .context("k0sctl applied, but post-bootstrap cluster validation failed")
+        .context("k0sctl applied, but the check of the cluster failed")
 }
 
 fn apply_cluster(config_path: &Path, args: ConfirmArgs) -> Result<()> {
-    let operation_lock_guard = if args.dry_run {
+    let lock = if args.dry_run {
+        tooling::require_ssh_client()?;
         None
     } else {
+        tooling::ensure_ssh_client()?;
         Some(ClusterOperationLock::acquire(
             config_path,
-            "reconcile node prerequisites and apply the cluster",
+            "prepare the nodes and apply the cluster",
         )?)
     };
     let cluster = k0sctl::validate_local(config_path)?;
     let stream = kubernetes_minor(&cluster.kubernetes_version)?;
-    if args.dry_run {
-        tooling::require_ssh_client()?;
-    } else {
-        tooling::ensure_ssh_client()?;
-    }
-    let firewall = FirewallConfig::from_cluster(&cluster, None)?;
-
-    // `cluster apply` is also the repair path: every declared node is checked
-    // and reconciled before k0sctl runs. This makes host-level prerequisites
-    // (including Cilium mount propagation) self-healing through klab.
-    let mut discovered: Vec<(K0sHost, SshTarget, RemoteFacts, Accelerator)> = Vec::new();
-    for host in cluster.hosts.iter().cloned() {
-        let target = target_from_host(&host)?;
-        let accelerator = match host.accelerator.as_deref() {
-            Some("nvidia") => Accelerator::Nvidia,
-            Some("amd") => Accelerator::Amd,
-            Some("intel") => Accelerator::Intel,
-            Some(other) => bail!(
-                "host {} has unknown klab accelerator label {other:?}",
-                host.private_address
-            ),
-            None => Accelerator::None,
-        };
-        let facts = discover(&target)
-            .with_context(|| format!("preflight discovery for {}", host.private_address))?;
-        facts
-            .validate_for(accelerator)
-            .with_context(|| format!("host preflight for {}", host.private_address))?;
-        print_facts(&facts);
-        print_plan(&facts, accelerator, &stream)?;
-        discovered.push((host, target, facts, accelerator));
+    let hosts = survey(&cluster)?;
+    for machine in &hosts {
+        print_facts(&machine.facts);
+        print_plan(&machine.facts, machine.accelerator, &stream)?;
     }
     print_cluster_actions(
         &cluster,
-        discovered
+        hosts
             .iter()
-            .any(|(_, _, _, accelerator)| *accelerator == Accelerator::Nvidia),
+            .any(|machine| machine.accelerator == Accelerator::Nvidia),
     );
-
-    if args.dry_run {
+    let Some(lock) = lock else {
         println!("\nDry run: no hosts were changed and k0sctl was not invoked.");
         return Ok(());
-    }
+    };
     confirm_or_require_yes(
         args.yes,
         &format!(
-            "Reconcile {} host(s) and apply cluster {}?",
-            discovered.len(),
+            "Prepare {} host(s) and apply cluster {}?",
+            hosts.len(),
             cluster.name
         ),
     )?;
-    k0sctl::ensure_k0sctl()?;
-    let operation_lock = operation_lock_guard
-        .as_ref()
-        .context("internal error: mutating cluster apply has no cluster-operation lock")?;
-
-    for (host, target, facts, accelerator) in &discovered {
-        println!(
-            "\n[WORKSTATION] Reconciling {} ({})...",
-            host.private_address, host.role
-        );
-        let output = provision(target, facts, *accelerator, &stream, &firewall)
-            .with_context(|| format!("reconciling host {}", host.private_address))?;
-        print!("{output}");
-    }
-    if discovered
-        .iter()
-        .any(|(_, _, _, accelerator)| *accelerator == Accelerator::Nvidia)
-    {
-        crate::config::ensure_nvidia_device_plugin_locked(operation_lock, config_path)?;
-    }
-    k0sctl::apply_locked(operation_lock, config_path)?;
-    k0sctl::verify_cluster_after_apply(config_path, None)
-        .context("k0sctl applied, but post-apply cluster validation failed")
+    reconcile(&lock, config_path, &cluster, &hosts)
 }
 
 fn target_from_args(args: &NodeConnectionArgs) -> Result<SshTarget> {

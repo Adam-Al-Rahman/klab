@@ -1,18 +1,24 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use serde::Deserialize;
 
 #[derive(Debug, Parser)]
 #[command(
     name = "klab",
     version,
     about = "Provision Linux nodes and manage k0s through native k0sctl configuration",
-    long_about = "klab discovers and prepares Linux hosts (package repositories, CRI-O, crun, kernel prerequisites, and supported accelerator integration), then delegates Kubernetes installation to k0sctl. The existing k0sctl YAML is the only cluster configuration."
+    long_about = "klab discovers and prepares Linux hosts (package repositories, CRI-O, crun, kernel prerequisites, and supported accelerator integration), then delegates Kubernetes installation to k0sctl. You describe the platform in klab.yaml."
 )]
 pub struct Cli {
-    /// Existing native k0sctl configuration (the single source of truth).
-    #[arg(short, long, global = true, default_value = "k0sctl.yaml")]
-    pub config: PathBuf,
+    /// Work from your own k0sctl configuration instead of klab.yaml (`cluster`
+    /// and `node` commands). Default: k0sctl.yaml, when there is no klab.yaml.
+    #[arg(short, long, global = true)]
+    pub config: Option<PathBuf>,
+
+    /// The file that describes your platform.
+    #[arg(short, long, global = true, default_value = "klab.yaml")]
+    pub file: PathBuf,
 
     /// Increase diagnostic output. Set RUST_LOG for finer filtering.
     #[arg(short, long, global = true)]
@@ -24,7 +30,37 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Commands for the existing k0s cluster.
+    /// Write klab.yaml for a platform on this machine.
+    Init(InitArgs),
+    /// Show what `klab.yaml` would change. Changes nothing.
+    Plan(PlanArgs),
+    /// Create the cluster of klab.yaml, or change or repair it. Safe to repeat.
+    Up(UpArgs),
+    /// Show the nodes, and the containers that are not ready.
+    Status,
+    /// Test that the cluster works and is closed to outsiders.
+    Verify,
+    /// Start the platform, and wait until everything is ready.
+    Start,
+    /// Stop the platform, databases last. All data is kept.
+    Stop(StopArgs),
+    /// Move the platform to the versions of this klab, step by step.
+    Upgrade(UpgradeArgs),
+    /// The applications of klab.yaml.
+    App {
+        #[command(subcommand)]
+        command: AppCommands,
+    },
+    /// Show what an application writes.
+    Logs(LogsArgs),
+    /// Open a service or an application as its administrator. Only this computer can use it.
+    Login(LoginArgs),
+    /// The keys of the platform, in ~/.klab-secrets/.
+    Secrets {
+        #[command(subcommand)]
+        command: SecretsCommands,
+    },
+    /// Work from your own k0sctl.yaml instead of klab.yaml.
     Cluster {
         #[command(subcommand)]
         command: ClusterCommands,
@@ -34,6 +70,82 @@ pub enum Commands {
         #[command(subcommand)]
         command: NodeCommands,
     },
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct InitArgs {
+    /// Name of the platform: lowercase letters, digits and hyphens.
+    #[arg(default_value = "platform")]
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct PlanArgs {
+    /// Print the complete k0sctl configuration instead of the changes.
+    #[arg(long)]
+    pub full: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct LoginArgs {
+    /// A service or an application of klab.yaml, such as postgres or rustfs.
+    pub service: String,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct UpArgs {
+    /// Really remove a service that is off in klab.yaml, with its data.
+    #[arg(long, value_name = "SERVICE")]
+    pub remove: Vec<String>,
+    /// Do not ask before changing machines.
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct StopArgs {
+    /// Do not ask, also when this stops several machines.
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct UpgradeArgs {
+    /// Do not ask.
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AppCommands {
+    /// Show the applications, and how many copies are ready.
+    List,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct LogsArgs {
+    /// An application of klab.yaml.
+    pub app: String,
+    /// Keep showing new lines.
+    #[arg(long)]
+    pub follow: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SecretsCommands {
+    /// Make the keys that are missing. `klab up` does this too.
+    Create,
+    /// Give an application a secret, such as the key of a payment service.
+    /// klab asks for the value; it is never an argument.
+    Set(SecretsSetArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct SecretsSetArgs {
+    /// An application of klab.yaml.
+    pub app: String,
+    /// The name of the environment variable, such as STRIPE_KEY.
+    pub name: String,
 }
 
 #[derive(Debug, Subcommand)]
@@ -125,6 +237,9 @@ pub struct NodeAddArgs {
     /// Discover and display the plan without changing the node or cluster.
     #[arg(long)]
     pub dry_run: bool,
+    /// Do not ask before changing machines (with klab.yaml).
+    #[arg(long)]
+    pub yes: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -185,11 +300,13 @@ pub struct ConfirmArgs {
     pub dry_run: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum NodeRole {
     Controller,
     Worker,
     #[value(name = "controller+worker")]
+    #[serde(rename = "controller+worker")]
     ControllerWorker,
 }
 
@@ -203,8 +320,10 @@ impl NodeRole {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum GpuMode {
+    #[default]
     Auto,
     None,
     Nvidia,
@@ -244,6 +363,11 @@ mod tests {
             panic!("expected node add command");
         };
         args
+    }
+
+    #[test]
+    fn options_do_not_collide() {
+        <Cli as clap::CommandFactory>::command().debug_assert();
     }
 
     #[test]

@@ -26,10 +26,7 @@ impl ClusterOperationLock {
                 config_path.display()
             )
         })?;
-        let parent = canonical_config
-            .parent()
-            .context("native k0sctl configuration has no parent directory")?;
-        let lock_dir = parent.join(".klab").join("locks");
+        let lock_dir = crate::config::state_dir(&canonical_config).join("locks");
         fs::create_dir_all(&lock_dir).with_context(|| {
             format!(
                 "creating cluster-operation lock directory {}",

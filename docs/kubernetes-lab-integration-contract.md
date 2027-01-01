@@ -3,7 +3,7 @@
 This document defines the ownership boundary between `klab` and the `kubernetes-lab` repository.
 
 - `klab` owns node provisioning, host prerequisites, CRI-O/crun, GPU runtime integration, the NVIDIA RuntimeClass and the NVIDIA device-plugin bootstrap Helm extension.
-- `k0sctl.yaml` remains the only cluster/node inventory and bootstrap configuration.
+- `klab.yaml` describes the nodes, and klab generates the k0sctl configuration from it. Without a `klab.yaml`, `k0sctl.yaml` is the only node inventory and bootstrap configuration.
 - The GitOps repository owns application/platform workloads. Do not declare a second NVIDIA device-plugin HelmRelease through Flux.
 
 ## NVIDIA device plugin

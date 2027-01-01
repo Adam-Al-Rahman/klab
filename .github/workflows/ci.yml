@@ -12,6 +12,11 @@ on:
 permissions:
   contents: read
 
+# A newer version of a branch makes the tests of the older one pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -32,7 +37,7 @@ jobs:
           mkdir "$RUNNER_TEMP/scripts"
           KLAB_SCRIPT_DIR="$RUNNER_TEMP/scripts" cargo test --locked --all-targets
       - name: ShellCheck the generated node scripts
-        run: shellcheck -s bash -S warning "$RUNNER_TEMP"/scripts/*.sh tests/*.sh
+        run: shellcheck -x -P tests -s bash -S warning "$RUNNER_TEMP"/scripts/*.sh tests/*.sh
 
   audit:
     runs-on: ubuntu-24.04
@@ -70,16 +75,21 @@ jobs:
           bash tests/distro.sh '${{ matrix.image }}'
 
   cluster:
+    name: ${{ matrix.test }} (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        test: [cluster, platform, apps, services, public, builds, upgrade]
+        include:
+          # Three virtual machines. GitHub's ARM machines cannot run any.
+          - {runner: ubuntu-24.04, test: nodes}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: cargo build --locked
-      - name: Create a cluster, apply again and check it
-        run: bash tests/cluster.sh target/debug/klab
+      - name: Create a cluster, change it and check it
+        run: bash tests/${{ matrix.test }}.sh target/debug/klab

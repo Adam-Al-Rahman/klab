@@ -7,11 +7,7 @@
 //! therefore drains and leaves etcd first, stops if either fails, and verifies
 //! the result before editing the inventory.
 
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-    time::Duration,
-};
+use std::{path::Path, time::Duration};
 
 use anyhow::{bail, Context, Result};
 use serde_json::Value as JsonValue;
@@ -22,49 +18,12 @@ use crate::{
     cli::NodeRemoveArgs,
     config::{remove_host_preserving_comments_locked, ClusterFile, K0sHost},
     k0sctl::{self, StagedK0sctlConfig},
+    kubectl::Kubectl,
     operation_lock::ClusterOperationLock,
     provision::{discover, forget_node_firewall, FirewallConfig},
     ssh::{run_remote_script, SshTarget},
     tooling,
 };
-
-struct Kubectl {
-    binary: PathBuf,
-    kubeconfig: PathBuf,
-}
-
-impl Kubectl {
-    fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(&self.binary);
-        command.args(args).env("KUBECONFIG", &self.kubeconfig);
-        command
-    }
-
-    /// Run with output shown to the operator; returns whether it succeeded.
-    fn show(&self, args: &[&str]) -> Result<bool> {
-        let status = self.command(args).status().context("starting kubectl")?;
-        Ok(status.success())
-    }
-
-    fn read(&self, args: &[&str]) -> Result<String> {
-        let output = self.command(args).output().context("starting kubectl")?;
-        if !output.status.success() {
-            bail!(
-                "kubectl {} failed: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    }
-
-    fn items(&self, resource: &str) -> Result<Vec<JsonValue>> {
-        let text = self.read(&["get", resource, "-o", "json"])?;
-        let list: JsonValue = serde_json::from_str(&text)
-            .with_context(|| format!("parsing the {resource} list from Kubernetes"))?;
-        Ok(list["items"].as_array().cloned().unwrap_or_default())
-    }
-}
 
 pub(crate) fn remove_node(config_path: &Path, args: NodeRemoveArgs) -> Result<()> {
     let lock = ClusterOperationLock::acquire(config_path, "remove a node")?;
@@ -90,10 +49,7 @@ pub(crate) fn remove_node(config_path: &Path, args: NodeRemoveArgs) -> Result<()
         .unwrap_or(facts.hostname)
         .to_ascii_lowercase();
 
-    let kubectl = Kubectl {
-        kubeconfig: k0sctl::export_kubeconfig(config_path, &cluster)?,
-        binary: tooling::ensure_kubectl(&cluster.kubernetes_version)?,
-    };
+    let kubectl = Kubectl::connect(config_path, &cluster)?;
     k0sctl::wait_for_api_server(
         &kubectl.binary,
         &kubectl.kubeconfig,
@@ -194,6 +150,7 @@ pub(crate) fn remove_node(config_path: &Path, args: NodeRemoveArgs) -> Result<()
     }
     verify_removed(&kubectl, node.as_deref(), &target, host, survivor.as_ref())
         .with_context(|| retry.clone())?;
+    replace_database_copy(&kubectl, &volumes)?;
     if is_controller {
         remove_controller_secrets(&target)?;
     }
@@ -237,7 +194,7 @@ pub(crate) fn remove_node(config_path: &Path, args: NodeRemoveArgs) -> Result<()
 }
 
 /// Find exactly one declared host by hostname, node address or SSH address.
-fn find_host(cluster: &ClusterFile, wanted: &str) -> Result<usize> {
+pub(crate) fn find_host(cluster: &ClusterFile, wanted: &str) -> Result<usize> {
     let matches: Vec<usize> = cluster
         .hosts
         .iter()
@@ -309,6 +266,36 @@ fn find_node(nodes: &[JsonValue], address: &str, hostname: &str) -> Option<Strin
 }
 
 /// Persistent volumes whose node affinity names this node.
+/// PostgreSQL waits forever for the disk of a copy that was on the removed
+/// machine. Without that claim it makes a new copy elsewhere.
+fn replace_database_copy(kubectl: &Kubectl, lost: &[String]) -> Result<()> {
+    let lost: Vec<&str> = lost
+        .iter()
+        .filter_map(|volume| volume.strip_prefix("postgres/")?.split(' ').next())
+        .collect();
+    if lost.is_empty() {
+        return Ok(());
+    }
+    let claims = kubectl.items_in("postgres", "persistentvolumeclaims")?;
+    if claims.len() <= lost.len() {
+        // The only copy. Only its owner can decide what to do with it.
+        return Ok(());
+    }
+    for name in lost {
+        kubectl.show(&["-n", "postgres", "delete", "pvc", name, "--wait=false"])?;
+        kubectl.show(&[
+            "-n",
+            "postgres",
+            "delete",
+            "pod",
+            name,
+            "--ignore-not-found",
+            "--wait=false",
+        ])?;
+    }
+    Ok(())
+}
+
 fn local_volumes(volumes: &[JsonValue], node: &str) -> Vec<String> {
     let on_node = |volume: &&JsonValue| {
         volume["spec"]["nodeAffinity"]["required"]["nodeSelectorTerms"]
