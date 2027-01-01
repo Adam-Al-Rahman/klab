@@ -580,7 +580,11 @@ fn read_if_exists(path: &Path) -> Result<Option<String>> {
     }
 }
 
+/// An unchanged file keeps its date: k0sctl restarts Kubernetes for a newer one.
 fn write(path: &Path, text: &str) -> Result<()> {
+    if read_if_exists(path)?.as_deref() == Some(text) {
+        return Ok(());
+    }
     fs::write(path, text).with_context(|| format!("writing {}", path.display()))
 }
 
@@ -606,6 +610,24 @@ mod tests {
         assert_eq!(remove_list_item(&more, &["nodes"], 1).unwrap(), text);
         let flow = "name: lab\nnodes: [{host: local}]\n";
         assert!(append_list_item(flow, &["nodes"], "host: a").is_err());
+    }
+
+    #[test]
+    fn an_unchanged_file_keeps_its_date() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a");
+        write(&path, "1").unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH;
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        write(&path, "1").unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), old);
+        write(&path, "2").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "2");
     }
 
     #[test]
