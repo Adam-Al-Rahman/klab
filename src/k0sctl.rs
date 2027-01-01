@@ -1162,7 +1162,36 @@ fn wait_for_daemonset(
     }
 }
 
+/// Fetch the login of the cluster from its controller.
+///
+/// k0s renews its certificates when it starts. A login fetched in that moment
+/// can have the new certificate with the old key, and would never work.
 pub(crate) fn export_kubeconfig(config: &Path, cluster: &ClusterFile) -> Result<PathBuf> {
+    let kubectl = tooling::ensure_kubectl(&cluster.kubernetes_version)?;
+    for _ in 0..30 {
+        let kubeconfig = fetch_kubeconfig(config, cluster)?;
+        let output = Command::new(&kubectl)
+            .args(["get", "--raw", "/version", "--request-timeout=1s"])
+            .env("KUBECONFIG", &kubeconfig)
+            .stdin(Stdio::null())
+            .output()
+            .context("trying the login with kubectl")?;
+        if !is_torn_login(&String::from_utf8_lossy(&output.stderr)) {
+            return Ok(kubeconfig);
+        }
+        tracing::debug!("the key and the certificate of the login do not match yet");
+        thread::sleep(Duration::from_secs(1));
+    }
+    bail!("the controller keeps giving a login whose key and certificate do not match. Look at its log: sudo journalctl -u k0scontroller")
+}
+
+/// What kubectl says before it even contacts the cluster. A cluster that does
+/// not answer yet, or refuses the login, is something else.
+fn is_torn_login(answer: &str) -> bool {
+    answer.contains("error: tls: ") || answer.contains("error: EOF")
+}
+
+fn fetch_kubeconfig(config: &Path, cluster: &ClusterFile) -> Result<PathBuf> {
     let binary = ensure_k0sctl()?;
     let (working_directory, config_name) = config_location(config)?;
     let output = Command::new(&binary)
@@ -1379,6 +1408,26 @@ fn run_kubectl(binary: &Path, kubeconfig: &Path, args: &[&str]) -> Result<()> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn tells_a_torn_login_from_a_silent_cluster() {
+        // Real answers of kubectl 1.36.8.
+        for torn in [
+            "error: tls: private key does not match public key",
+            "error: tls: failed to find any PEM data in certificate input",
+            "Please enter Username: error: EOF",
+        ] {
+            assert!(is_torn_login(torn), "{torn}");
+        }
+        for other in [
+            "Unable to connect to the server: context deadline exceeded",
+            "Unable to connect to the server: tls: failed to verify certificate: x509: certificate signed by unknown authority",
+            "error: You must be logged in to the server (Unauthorized)",
+            "",
+        ] {
+            assert!(!is_torn_login(other), "{other}");
+        }
+    }
 
     #[test]
     fn smoke_pods_are_pinned_to_the_new_node_and_keep_other_selectors() {
