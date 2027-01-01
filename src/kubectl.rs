@@ -50,7 +50,7 @@ impl Kubectl {
     }
 
     pub fn items(&self, resource: &str) -> Result<Vec<JsonValue>> {
-        let text = self.read(&["get", resource, "-o", "json"])?;
+        let text = self.read(&["get", resource, "-A", "-o", "json"])?;
         let list: JsonValue = serde_json::from_str(&text)
             .with_context(|| format!("parsing the {resource} list from Kubernetes"))?;
         Ok(list["items"].as_array().cloned().unwrap_or_default())
