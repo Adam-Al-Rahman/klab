@@ -41,6 +41,15 @@ impl SshTarget {
         }
     }
 
+    /// For messages.
+    pub fn name(&self) -> String {
+        if self.is_local() {
+            "this machine".to_owned()
+        } else {
+            format!("{}@{}", self.user, self.address)
+        }
+    }
+
     pub fn is_local(&self) -> bool {
         self.address == LOCAL
     }
@@ -286,9 +295,8 @@ pub fn run_remote_script(target: &SshTarget, script: &str, privileged: bool) -> 
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
         return Err(anyhow!(
-            "SSH command failed for {}@{} ({}): {}{}",
-            target.user,
-            target.address,
+            "a command failed on {} ({}): {}{}",
+            target.name(),
             output.status,
             stderr.trim(),
             if stdout.trim().is_empty() {

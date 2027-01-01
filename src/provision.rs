@@ -211,7 +211,7 @@ impl RemoteFacts {
             bail!("detected distro family {family} but package-manager discovery returned {:?}; expected {expected_package_manager}", self.package_manager);
         }
         if !self.can_sudo {
-            bail!("SSH user must be root or have passwordless sudo access for a root shell (`sudo -n bash -c` failed)");
+            bail!("klab needs root, or sudo without a password, on this machine (`sudo -n bash -c` failed). To allow it for the user you log in with: echo \"$(id -un) ALL=(ALL) NOPASSWD: ALL\" | sudo tee /etc/sudoers.d/90-klab");
         }
         if !self.init_system.eq_ignore_ascii_case("systemd") {
             if self.is_wsl {
@@ -2025,7 +2025,7 @@ mod tests {
             .validate_for(Accelerator::None)
             .unwrap_err()
             .to_string()
-            .contains("passwordless sudo"));
+            .contains("sudo without a password"));
     }
 
     fn test_firewall() -> FirewallConfig {

@@ -39,9 +39,14 @@ To create the same platform on any machine, keep a template in Git and pass it w
 
 The address must not change later. klab warns when it was given out by DHCP: reserve it in your router or cloud network.
 
-## One file: klab.yaml (new, in progress)
+## One file: klab.yaml
 
-`klab init` writes `klab.yaml`, and `klab plan` shows what it would change, without changing anything:
+```bash
+klab init        # writes klab.yaml for this machine
+klab plan        # shows what would change, and changes nothing
+klab up          # creates the cluster, or changes or repairs it
+klab verify      # tests that it works and is closed to outsiders
+```
 
 ```yaml
 name: platform
@@ -55,9 +60,24 @@ overrides:                 # only for urgent fixes
     cilium: {values: {hubble: {enabled: false}}}
 ```
 
-klab generates the k0sctl configuration in `.klab/` from it; `klab plan --full` prints it. `klab up`, which applies the file, comes next. Until then, use the commands below.
+| Command | What it does |
+|---|---|
+| `klab status` | Shows the nodes, and the applications that are not ready |
+| `klab stop`, `klab start` | Stops everything, databases last, and starts it again. Data is kept |
+| `klab node add HOST --role worker` | Writes the machine into `klab.yaml` and adds it to the cluster |
+| `klab node remove NODE` | Moves the containers away, then removes the machine from both |
+| `klab node list` | Lists the machines |
+| `klab secrets create` | Makes the keys of the platform. `klab up` does this too |
 
-For a machine, you can also set `address` (when klab picks the wrong one), `user`, `port` and `key` (when your SSH configuration does not have them), and `shared: true` (a GPU worker that also runs ordinary containers).
+All commands are safe to repeat. Commands that change machines ask first; `--yes` skips the question.
+
+**Keys:** they are in `~/.klab-secrets/<name>/`, readable by you only, and never in Git. Keep a copy outside the machine: without it, a backup of the cluster cannot be read. klab refuses to work with a missing or different key instead of making the cluster's passwords unreadable.
+
+**Generated files:** klab keeps the k0sctl configuration and the login of the cluster in `.klab/`, which Git ignores. Do not edit them. `klab plan --full` prints the configuration.
+
+**Other machines:** klab uses your SSH configuration. Log in once with `ssh HOST` first, so that SSH knows the machine, and make sure that user is root or may use `sudo` without a password. For a machine you can also set `address` (when klab picks the wrong one), `user`, `port` and `key`, and `shared: true` (a GPU worker that also runs ordinary containers).
+
+The commands below work from your own `k0sctl.yaml` instead. They are used when there is no `klab.yaml`, or with `--config FILE`.
 
 ## The operator interface
 

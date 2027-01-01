@@ -225,10 +225,3 @@ spec:
                             - op: add
                               path: /spec/template/spec/containers/0/args/-
                               value: --feature-gates=CancelHealthCheckOnNewRevision=true
-                    # The repository is public, so no login is needed.
-                    sync:
-                      kind: GitRepository
-                      url: "https://github.com/Adam-Al-Rahman/kubernetes-orchestration.git"
-                      ref: "refs/heads/main"
-                      path: "./cluster"
-                      interval: 1m

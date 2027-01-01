@@ -8,12 +8,13 @@ use serde::Deserialize;
     name = "klab",
     version,
     about = "Provision Linux nodes and manage k0s through native k0sctl configuration",
-    long_about = "klab discovers and prepares Linux hosts (package repositories, CRI-O, crun, kernel prerequisites, and supported accelerator integration), then delegates Kubernetes installation to k0sctl. The existing k0sctl YAML is the only cluster configuration."
+    long_about = "klab discovers and prepares Linux hosts (package repositories, CRI-O, crun, kernel prerequisites, and supported accelerator integration), then delegates Kubernetes installation to k0sctl. You describe the platform in klab.yaml."
 )]
 pub struct Cli {
-    /// Existing native k0sctl configuration (the single source of truth).
-    #[arg(short, long, global = true, default_value = "k0sctl.yaml")]
-    pub config: PathBuf,
+    /// Work from your own k0sctl configuration instead of klab.yaml (`cluster`
+    /// and `node` commands). Default: k0sctl.yaml, when there is no klab.yaml.
+    #[arg(short, long, global = true)]
+    pub config: Option<PathBuf>,
 
     /// The file that describes your platform.
     #[arg(short, long, global = true, default_value = "klab.yaml")]
@@ -33,7 +34,22 @@ pub enum Commands {
     Init(InitArgs),
     /// Show what `klab.yaml` would change. Changes nothing.
     Plan(PlanArgs),
-    /// Commands for the existing k0s cluster.
+    /// Create the cluster of klab.yaml, or change or repair it. Safe to repeat.
+    Up(UpArgs),
+    /// Show the nodes, and the containers that are not ready.
+    Status,
+    /// Test that the cluster works and is closed to outsiders.
+    Verify,
+    /// Start the platform, and wait until everything is ready.
+    Start,
+    /// Stop the platform, databases last. All data is kept.
+    Stop(StopArgs),
+    /// The keys of the platform, in ~/.klab-secrets/.
+    Secrets {
+        #[command(subcommand)]
+        command: SecretsCommands,
+    },
+    /// Work from your own k0sctl.yaml instead of klab.yaml.
     Cluster {
         #[command(subcommand)]
         command: ClusterCommands,
@@ -57,6 +73,26 @@ pub struct PlanArgs {
     /// Print the complete k0sctl configuration instead of the changes.
     #[arg(long)]
     pub full: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct UpArgs {
+    /// Do not ask before changing machines.
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct StopArgs {
+    /// Do not ask, also when this stops several machines.
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SecretsCommands {
+    /// Make the keys that are missing. `klab up` does this too.
+    Create,
 }
 
 #[derive(Debug, Subcommand)]
@@ -148,6 +184,9 @@ pub struct NodeAddArgs {
     /// Discover and display the plan without changing the node or cluster.
     #[arg(long)]
     pub dry_run: bool,
+    /// Do not ask before changing machines (with klab.yaml).
+    #[arg(long)]
+    pub yes: bool,
 }
 
 #[derive(Debug, Clone, Args)]

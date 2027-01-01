@@ -1263,65 +1263,119 @@ pub(crate) fn append_host_preserving_comments_locked(
     atomic_write_with_backup(path, updated.as_bytes())
 }
 
-/// Delete one entry of `spec.hosts`. Comments elsewhere survive, including
-/// those directly above the following entry.
-fn remove_host_text(source: &str, index: usize) -> Result<String> {
-    let (key_line, key_indent) = find_mapping_key(source, &["spec", "hosts"])
-        .context("could not locate spec.hosts without rewriting comments")?;
+/// The lines where the items of a list start, and the line after the last one.
+fn list_items(source: &str, path: &[&str]) -> Result<Vec<usize>> {
+    let name = path.join(".");
+    let (key_line, key_indent) = find_mapping_key(source, path)
+        .with_context(|| format!("could not find {name} without rewriting comments"))?;
     let lines: Vec<&str> = source.lines().collect();
-    let is_content = |line: &str| {
-        let trimmed = line.trim_start();
-        !trimmed.is_empty() && !trimmed.starts_with('#')
-    };
-    let indent = |line: &str| line.len() - line.trim_start().len();
     let first = (key_line + 1..lines.len())
         .find(|line| is_content(lines[*line]))
-        .context("spec.hosts is empty")?;
+        .filter(|line| {
+            lines[*line].trim_start().starts_with('-') && indent(lines[*line]) >= key_indent
+        })
+        .with_context(|| format!("{name} must be a list with one `- ` line per item"))?;
     let item_indent = indent(lines[first]);
     let is_item = |line: &str| indent(line) == item_indent && line.trim_start().starts_with('-');
     let end = (first..lines.len())
         .find(|line| {
             let text = lines[*line];
-            is_content(text)
-                && (indent(text) < item_indent
-                    || (indent(text) <= key_indent && !is_item(text))
-                    || (indent(text) == item_indent && !is_item(text)))
+            is_content(text) && indent(text) <= item_indent && !is_item(text)
         })
         .unwrap_or(lines.len());
     let mut starts: Vec<usize> = (first..end)
         .filter(|line| is_content(lines[*line]) && is_item(lines[*line]))
         .collect();
     starts.push(end);
-    if index + 1 >= starts.len() {
-        bail!("spec.hosts has no entry {index}");
-    }
-    let start = starts[index];
-    let last = (start..starts[index + 1])
-        .rfind(|line| is_content(lines[*line]))
-        .unwrap_or(start);
+    Ok(starts)
+}
 
+fn is_content(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    !trimmed.is_empty() && !trimmed.starts_with('#')
+}
+
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+fn last_content_line(lines: &[&str], start: usize, end: usize) -> usize {
+    (start..end)
+        .rfind(|line| is_content(lines[*line]))
+        .unwrap_or(start)
+}
+
+/// Delete one item of a list. Comments elsewhere survive, including those
+/// directly above the following item.
+pub(crate) fn remove_list_item(source: &str, path: &[&str], index: usize) -> Result<String> {
+    let starts = list_items(source, path)?;
+    if index + 1 >= starts.len() {
+        bail!("{} has no entry {index}", path.join("."));
+    }
+    let lines: Vec<&str> = source.lines().collect();
+    let start = starts[index];
+    let last = last_content_line(&lines, start, starts[index + 1]);
     let mut kept = lines[..start].to_vec();
     kept.extend_from_slice(&lines[last + 1..]);
-    let mut updated = kept.join("\n");
+    checked_list_edit(source, path, &kept, |items| {
+        items.remove(index);
+        Ok(())
+    })
+}
+
+/// Add one item, written as `key: value` lines, to the end of a list.
+pub(crate) fn append_list_item(source: &str, path: &[&str], item: &str) -> Result<String> {
+    let starts = list_items(source, path)?;
+    let lines: Vec<&str> = source.lines().collect();
+    let space = " ".repeat(indent(lines[starts[0]]));
+    let end = starts[starts.len() - 1];
+    let last = last_content_line(&lines, starts[starts.len() - 2], end);
+    let added: Vec<String> = item
+        .lines()
+        .enumerate()
+        .map(|(index, line)| format!("{space}{} {line}", if index == 0 { "-" } else { " " }))
+        .collect();
+    let mut changed = lines[..=last].to_vec();
+    changed.extend(added.iter().map(String::as_str));
+    changed.extend_from_slice(&lines[last + 1..]);
+    checked_list_edit(source, path, &changed, |items| {
+        items.push(serde_yaml::from_str(item)?);
+        Ok(())
+    })
+}
+
+/// Prove that an edit of the text changed this list as meant, and nothing else.
+fn checked_list_edit(
+    source: &str,
+    path: &[&str],
+    lines: &[&str],
+    edit: impl FnOnce(&mut Vec<Value>) -> Result<()>,
+) -> Result<String> {
+    let mut updated = lines.join("\n");
     if source.ends_with('\n') {
         updated.push('\n');
     }
-
-    // Prove that exactly this entry changed and nothing else.
-    let mut expected: Value = serde_yaml::from_str(source).context("parsing k0sctl YAML")?;
-    expected
-        .get_mut("spec")
-        .and_then(|spec| spec.get_mut("hosts"))
-        .and_then(Value::as_sequence_mut)
-        .context("spec.hosts must be a sequence")?
-        .remove(index);
+    let name = path.join(".");
+    let mut expected: Value = serde_yaml::from_str(source).context("parsing YAML")?;
+    let mut list = &mut expected;
+    for key in path {
+        list = list
+            .get_mut(*key)
+            .with_context(|| format!("{name} is missing"))?;
+    }
+    edit(
+        list.as_sequence_mut()
+            .with_context(|| format!("{name} must be a list"))?,
+    )?;
     let actual: Value = serde_yaml::from_str(&updated)
-        .context("removing the host produced invalid YAML; original file is untouched")?;
+        .context("the edit produced invalid YAML; the original file is untouched")?;
     if actual != expected {
-        bail!("could not remove the host without affecting other settings; delete its spec.hosts entry by hand");
+        bail!("could not edit {name} without affecting other settings; edit it by hand");
     }
     Ok(updated)
 }
+
+const HOSTS: &[&str] = &["spec", "hosts"];
 
 pub(crate) fn remove_host_preserving_comments_locked(
     operation_lock: &crate::operation_lock::ClusterOperationLock,
@@ -1330,7 +1384,7 @@ pub(crate) fn remove_host_preserving_comments_locked(
 ) -> Result<()> {
     operation_lock.ensure_for(path)?;
     let source = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let updated = remove_host_text(&source, index)?;
+    let updated = remove_list_item(&source, HOSTS, index)?;
     ClusterFile::parse(&updated)
         .context("k0sctl YAML without the host failed validation; original file is untouched")?;
     atomic_write_with_backup(path, updated.as_bytes())
@@ -1346,7 +1400,7 @@ pub(crate) fn yaml_quote(value: &str) -> Result<String> {
     ))
 }
 
-fn atomic_write_with_backup(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn atomic_write_with_backup(path: &Path, bytes: &[u8]) -> Result<()> {
     let link_metadata = fs::symlink_metadata(path)
         .with_context(|| format!("inspecting {} before atomic replacement", path.display()))?;
     if link_metadata.file_type().is_symlink() {
@@ -1746,7 +1800,7 @@ spec:
             fs::write(&path, &source).unwrap();
             append_host_preserving_comments(&path, &test_worker(Some("nvidia"), true)).unwrap();
             let added = fs::read_to_string(&path).unwrap();
-            assert_eq!(remove_host_text(&added, 1).unwrap(), source);
+            assert_eq!(remove_list_item(&added, HOSTS, 1).unwrap(), source);
         }
     }
 
@@ -1758,12 +1812,12 @@ spec:
             let hosts: String = names.iter().map(|name| host(name)).collect();
             format!("spec:\n  hosts:\n{hosts}\n  # cluster\n  k0s:\n    version: x\n")
         };
-        let updated = remove_host_text(&render(&["a", "b", "c"]), 1).unwrap();
+        let updated = remove_list_item(&render(&["a", "b", "c"]), HOSTS, 1).unwrap();
         for kept in ["# about a", "# about c", "# cluster", "- role: c"] {
             assert!(updated.contains(kept), "{updated}");
         }
         assert!(!updated.contains("- role: b"));
-        assert!(remove_host_text(&render(&["a"]), 1).is_err());
+        assert!(remove_list_item(&render(&["a"]), HOSTS, 1).is_err());
     }
 
     #[test]

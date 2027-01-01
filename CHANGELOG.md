@@ -4,7 +4,8 @@ klab follows [semantic versioning](https://semver.org). While the version is 0.x
 
 ## Unreleased
 
-- New: `klab.yaml` describes a platform in one file. `klab init` writes it and `klab plan` shows what it would change. Applying it follows in the next change; the existing commands work as before.
+- New: `klab.yaml` describes a platform in one file. `klab init` writes it, `klab plan` shows what it would change, and `klab up` creates, changes or repairs the cluster.
+- New: `klab start`, `klab stop`, `klab status`, `klab verify` and `klab secrets create`. `klab node add`, `remove` and `list` work with `klab.yaml` when there is one, and with `k0sctl.yaml` as before when there is none.
 - klab can prepare the machine it runs on without SSH (`localhost` in k0sctl).
 - Log lines go to the error stream, so that the output of a command can be used by other programs.
 

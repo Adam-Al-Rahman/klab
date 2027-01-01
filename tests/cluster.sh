@@ -28,14 +28,6 @@ diagnose() {
 }
 trap diagnose ERR
 
-# klab.yaml: looking at this machine needs no SSH and changes nothing.
-"$KLAB" init lab
-"$KLAB" plan | tee plan
-grep -q 'This is a new cluster' plan
-"$KLAB" plan --full > full.yaml
-"$KLAB" --config full.yaml cluster validate
-[ ! -e .klab ]
-
 "$KLAB" cluster init --key "$WORK/key"
 if "$KLAB" cluster init --key "$WORK/key"; then echo "replaced an existing configuration" >&2; exit 1; fi
 "$KLAB" cluster validate

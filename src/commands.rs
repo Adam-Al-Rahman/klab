@@ -3,43 +3,67 @@
 use std::{
     fs,
     io::{ErrorKind, Write},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use anyhow::{bail, Context, Result};
 
 use crate::{
-    cli::{InitArgs, PlanArgs},
-    config::ClusterFile,
+    app::{confirm_or_require_yes, reconcile, survey, target_from_host},
+    cli::{GpuMode, InitArgs, NodeAddArgs, NodeRemoveArgs, NodeRole, PlanArgs, StopArgs, UpArgs},
+    config::{
+        append_list_item, atomic_write_with_backup, remove_list_item, yaml_quote, ClusterFile,
+    },
+    k0sctl::{verify_cluster_after_apply, wait_for_api_server},
+    kubectl::Kubectl,
+    operation_lock::ClusterOperationLock,
     platform::Platform,
-    render::{differences, discover, render, Machine},
+    power, remove,
+    render::{differences, discover, render, target, Machine, SECURITY_FILES},
+    secrets,
+    ssh::{run_remote_script, SshTarget},
+    tooling,
 };
 
 const NEW_FILE: &str = "\
 # The whole platform. `klab plan` shows what a change would do.
 name: NAME
 nodes:
-  # More machines: host is an IP address or SSH name, and each needs a role
-  # (controller, worker or controller+worker).
-  - host: local
+  # Add more with: klab node add HOST --role worker
+  - host: local # this machine; others: IP address or SSH name
+    role: controller+worker
     gpu: auto # none: do not use the GPU
 ";
 
 /// Where klab keeps what it makes from a `klab.yaml`.
-struct Paths {
+pub struct Paths {
+    /// The generated k0sctl configuration.
     config: PathBuf,
+    /// Exists while a `klab up` is not finished. Contains `first` when it
+    /// makes a new cluster.
+    pending: PathBuf,
     secrets: PathBuf,
 }
 
 impl Paths {
     fn new(file: &Path, name: &str) -> Result<Self> {
-        let folder = file.parent().unwrap_or(Path::new("")).join(".klab");
+        let config = k0sctl_config(file);
         let home = std::env::var_os("HOME").context("HOME is not set")?;
         Ok(Self {
-            config: folder.join("k0sctl.yaml"),
+            pending: config.with_file_name("pending"),
+            config,
             secrets: Path::new(&home).join(".klab-secrets").join(name),
         })
     }
+}
+
+pub fn k0sctl_config(file: &Path) -> PathBuf {
+    file.parent()
+        .unwrap_or(Path::new(""))
+        .join(".klab")
+        .join("k0sctl.yaml")
 }
 
 pub fn init(file: &Path, args: &InitArgs) -> Result<()> {
@@ -64,60 +88,554 @@ pub fn init(file: &Path, args: &InitArgs) -> Result<()> {
 }
 
 pub fn plan(file: &Path, args: &PlanArgs) -> Result<()> {
-    let platform = Platform::load(file)?;
-    let paths = Paths::new(file, &platform.name)?;
-    let (current, machines, new) = prepare(&platform, &paths)?;
+    let change = Change::prepare(file, Platform::load(file)?)?;
     if args.full {
-        print!("{new}");
+        print!("{}", change.new);
         return Ok(());
     }
-    print_machines(&machines);
-    match current {
-        None => println!("\nThis is a new cluster: everything will be installed."),
-        Some(current) => {
-            let changes = differences(&current, &new)?;
-            if changes.is_empty() {
-                println!("\nNothing to change.");
-            } else {
-                println!("\nChanges:");
-                changes.iter().for_each(|line| println!("  {line}"));
-            }
+    change.show()
+}
+
+pub fn up(file: &Path, args: &UpArgs) -> Result<()> {
+    let change = Change::prepare(file, Platform::load(file)?)?;
+    change.show()?;
+    change.confirm(args.yes)?;
+    change.apply()
+}
+
+pub fn create_secrets(file: &Path) -> Result<()> {
+    let platform = Platform::load(file)?;
+    let paths = Paths::new(file, &platform.name)?;
+    let controllers = platform
+        .nodes
+        .iter()
+        .filter(|node| platform.role(node) != NodeRole::Worker)
+        .map(target)
+        .collect::<Result<Vec<_>>>()?;
+    secrets::create(&paths.secrets, &controllers)?;
+    println!("The keys in {} are complete.", paths.secrets.display());
+    Ok(())
+}
+
+pub fn add_node(file: &Path, args: &NodeAddArgs) -> Result<()> {
+    let host = args
+        .host
+        .as_ref()
+        .or(args.node.as_ref())
+        .context("name the machine: klab node add HOST --role worker")?;
+    let mut node = format!(
+        "host: {}\nrole: {}",
+        yaml_quote(host)?,
+        args.role.as_k0sctl()
+    );
+    let mut add = |key: &str, value: Option<String>| -> Result<()> {
+        if let Some(value) = value {
+            node += &format!("\n{key}: {}", yaml_quote(&value)?);
         }
+        Ok(())
+    };
+    add("address", args.private_address.clone())?;
+    add("user", args.ssh_user.clone())?;
+    add(
+        "key",
+        args.identity
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+    )?;
+    if let Some(port) = args.ssh_port {
+        node += &format!("\nport: {port}");
+    }
+    match args.gpu {
+        GpuMode::Auto => {}
+        GpuMode::None => node += "\ngpu: none",
+        GpuMode::Nvidia => node += "\ngpu: nvidia",
+    }
+    if args.shared {
+        node += "\nshared: true";
+    }
+
+    Platform::load(file)?;
+    let text = fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+    let text = append_list_item(&text, &["nodes"], &node)?;
+    let change = Change::prepare(file, Platform::parse(&text)?)?;
+    change.show()?;
+    if args.dry_run {
+        println!("\nDry run: nothing was changed.");
+        return Ok(());
+    }
+    change.confirm(args.yes)?;
+    atomic_write_with_backup(file, text.as_bytes())?;
+    println!("Added {host} to {}.", file.display());
+    change.apply()
+}
+
+pub fn remove_node(file: &Path, args: NodeRemoveArgs) -> Result<()> {
+    let platform = Platform::load(file)?;
+    let (paths, cluster) = existing(file)?;
+    let host = &cluster.hosts[remove::find_host(&cluster, &args.node)?];
+    let text = fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+    let index = platform.nodes.iter().position(|node| {
+        target(node)
+            .is_ok_and(|target| target.address == host.ssh_address && target.port == host.ssh_port)
+    });
+    // Before the cluster changes, be sure that the file can follow.
+    let text = match index {
+        Some(index) => {
+            let text = remove_list_item(&text, &["nodes"], index)?;
+            Platform::parse(&text).with_context(|| format!("{} cannot be removed", args.node))?;
+            Some(text)
+        }
+        None => None,
+    };
+    let dry_run = args.dry_run;
+    remove::remove_node(&paths.config, args)?;
+    if let Some(text) = text.filter(|_| !dry_run) {
+        atomic_write_with_backup(file, text.as_bytes())?;
+        println!("Removed it from {}.", file.display());
     }
     Ok(())
 }
 
-/// The configuration in use, the machines, and the configuration that `klab.yaml` asks for.
-fn prepare(platform: &Platform, paths: &Paths) -> Result<(Option<String>, Vec<Machine>, String)> {
-    let current = match fs::read_to_string(&paths.config) {
-        Ok(text) => Some(text),
-        Err(error) if error.kind() == ErrorKind::NotFound => None,
-        Err(error) => {
-            return Err(error).with_context(|| format!("reading {}", paths.config.display()))
-        }
-    };
-    let cluster = current.as_deref().map(ClusterFile::parse).transpose()?;
-    if let Some(cluster) = cluster.as_ref().filter(|c| c.name != platform.name) {
+pub fn start(file: &Path) -> Result<()> {
+    let (paths, cluster) = existing(file)?;
+    let _lock = ClusterOperationLock::acquire(&paths.config, "start the platform")?;
+    let nodes = targets(&cluster)?;
+    power::wake(&nodes)?;
+    println!("Kubernetes started. Waiting for the applications (up to 10 minutes)...");
+    let kubectl = Kubectl::connect(&paths.config, &cluster)?;
+    power::wait_until_ready(&kubectl, &nodes)?;
+    println!("The platform is running.");
+    Ok(())
+}
+
+pub fn stop(file: &Path, args: &StopArgs) -> Result<()> {
+    let (paths, cluster) = existing(file)?;
+    let _lock = ClusterOperationLock::acquire(&paths.config, "stop the platform")?;
+    if cluster.hosts.len() > 1 {
+        confirm_or_require_yes(
+            args.yes,
+            &format!(
+                "This stops all {} machines of {}, and every application on them.",
+                cluster.hosts.len(),
+                cluster.name
+            ),
+        )?;
+    }
+    power::stop(&targets(&cluster)?)?;
+    println!("The platform is stopped. Your data is kept. Start it with: klab start");
+    Ok(())
+}
+
+pub fn status(file: &Path) -> Result<()> {
+    let (paths, cluster) = existing(file)?;
+    if paths.pending.exists() {
+        println!("{UNFINISHED}\n");
+    }
+    let kubectl = Kubectl::connect(&paths.config, &cluster)?;
+    let (answers, _) = kubectl.send(&["get", "--raw", "/readyz", "--request-timeout=10s"], "")?;
+    if !answers {
         bail!(
-            "the cluster here is called {}, and a cluster cannot be renamed. Put `name: {}` back",
-            cluster.name,
+            "{} does not answer. Start it with: klab start",
             cluster.name
         );
     }
-    let machines = discover(platform, cluster.as_ref())?;
-    let new = render(platform, &machines, &paths.secrets)?;
-    Ok((current, machines, new))
+    kubectl.show(&["get", "nodes", "-o", "wide"])?;
+    let waiting = power::not_ready(&kubectl.items("pods")?, None);
+    if waiting.is_empty() {
+        println!("\nAll applications are ready.");
+    } else {
+        println!("\nNot ready:\n  {}", waiting.join("\n  "));
+    }
+    Ok(())
 }
 
-fn print_machines(machines: &[Machine]) {
-    println!("{:<20} {:<16} {:<18} GPU", "MACHINE", "ADDRESS", "ROLE");
-    for machine in machines {
+pub fn verify(file: &Path) -> Result<()> {
+    let (paths, cluster) = existing(file)?;
+    verify_cluster_after_apply(&paths.config, None)?;
+    let kubectl = Kubectl::connect(&paths.config, &cluster)?;
+    let private = |path: &Path| -> Result<bool> {
+        let mode = fs::metadata(path)
+            .with_context(|| format!("reading {}", path.display()))?
+            .permissions()
+            .mode();
+        Ok(mode & 0o077 == 0)
+    };
+    println!("\nSecurity:");
+    let mut failed = 0;
+    for (name, result) in [
+        (
+            "strangers cannot read the cluster",
+            refuses_strangers(&kubectl),
+        ),
+        (
+            "privileged containers are refused",
+            refuses_privileged(&kubectl),
+        ),
+        (
+            "passwords are stored encrypted",
+            stores_encrypted(&kubectl, &cluster),
+        ),
+        (
+            "only you can read the keys",
+            private(&paths.secrets).and_then(|folder| {
+                Ok(folder && private(&paths.secrets.join(secrets::ENCRYPTION))?)
+            }),
+        ),
+    ] {
+        match result {
+            Ok(true) => println!("  ok    {name}"),
+            Ok(false) => {
+                failed += 1;
+                println!("  FAIL  {name}");
+            }
+            Err(error) => {
+                failed += 1;
+                println!("  FAIL  {name}: {error:#}");
+            }
+        }
+    }
+    if failed > 0 {
+        bail!("{failed} check(s) failed. `klab up` repairs what differs from klab.yaml");
+    }
+    println!("\n{} works, and is closed to outsiders.", cluster.name);
+    Ok(())
+}
+
+fn refuses_strangers(kubectl: &Kubectl) -> Result<bool> {
+    let question = [
+        "auth",
+        "can-i",
+        "list",
+        "secrets",
+        "-A",
+        "--as=system:anonymous",
+    ];
+    let (allowed, answer) = kubectl.send(&question, "")?;
+    if !allowed && !answer.lines().any(|line| line.starts_with("no")) {
+        bail!("{answer}");
+    }
+    Ok(!allowed)
+}
+
+fn refuses_privileged(kubectl: &Kubectl) -> Result<bool> {
+    let pod = "\
+apiVersion: v1
+kind: Pod
+metadata: {name: klab-verify, namespace: default}
+spec:
+  containers:
+    - {name: test, image: none.invalid/none, securityContext: {privileged: true}}
+";
+    let (accepted, answer) = kubectl.send(&["create", "--dry-run=server", "-f", "-"], pod)?;
+    if !accepted && !answer.contains("violates PodSecurity") {
+        bail!("{answer}");
+    }
+    Ok(!accepted)
+}
+
+/// Store a password, and search for it in the files of the database.
+fn stores_encrypted(kubectl: &Kubectl, cluster: &ClusterFile) -> Result<bool> {
+    let random: String = secrets::random()?
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let (name, value) = random.split_at(16);
+    let name = format!("klab-verify-{name}");
+    let secret = format!(
+        "{{apiVersion: v1, kind: Secret, metadata: {{name: {name}, namespace: default}}, stringData: {{test: {value}}}}}"
+    );
+    let controller = cluster
+        .hosts
+        .iter()
+        .find(|host| host.role != "worker")
+        .context("no controller")?;
+    let (created, answer) = kubectl.send(&["create", "-f", "-"], &secret)?;
+    if !created {
+        bail!("{answer}");
+    }
+    // Names are never encrypted, so finding the name proves that the search works.
+    let script = format!(
+        "cd /var/lib/k0s/etcd\ngrep -rqF {name} . && echo name\nif grep -rqF {value} .; then echo value; fi\n"
+    );
+    let found = target_from_host(controller)
+        .and_then(|controller| run_remote_script(&controller, &script, true));
+    kubectl.read(&["-n", "default", "delete", "secret", &name, "--wait=false"])?;
+    let found = found?;
+    if !found.contains("name") {
+        bail!("could not find the test in the database");
+    }
+    Ok(!found.contains("value"))
+}
+
+/// The cluster that `klab up` made.
+pub fn existing(file: &Path) -> Result<(Paths, ClusterFile)> {
+    let paths = Paths::new(file, &Platform::load(file)?.name)?;
+    if !paths.config.exists() {
+        bail!("there is no cluster yet. Create it with: klab up");
+    }
+    let cluster = ClusterFile::load(&paths.config)?;
+    Ok((paths, cluster))
+}
+
+fn targets(cluster: &ClusterFile) -> Result<Vec<SshTarget>> {
+    cluster.hosts.iter().map(target_from_host).collect()
+}
+
+const UNFINISHED: &str = "The last `klab up` did not finish. Run it again.";
+
+/// What `klab.yaml` asks for, next to what there is.
+struct Change {
+    paths: Paths,
+    /// The generated configuration, as it is on disk.
+    on_disk: Option<String>,
+    /// The cluster in use. `None`: there is none, or its creation never finished.
+    current: Option<ClusterFile>,
+    unfinished: bool,
+    machines: Vec<Machine>,
+    new: String,
+}
+
+impl Change {
+    fn prepare(file: &Path, platform: Platform) -> Result<Self> {
+        let paths = Paths::new(file, &platform.name)?;
+        let on_disk = read_if_exists(&paths.config)?;
+        let pending = read_if_exists(&paths.pending)?;
+        let current = match &on_disk {
+            Some(text) if pending.as_deref() != Some("first") => Some(
+                ClusterFile::parse(text)
+                    .with_context(|| format!("reading {}", paths.config.display()))?,
+            ),
+            _ => None,
+        };
+        if let Some(current) = current.as_ref().filter(|c| c.name != platform.name) {
+            bail!(
+                "the cluster here is called {}, and a cluster cannot be renamed. Put `name: {}` back",
+                current.name,
+                current.name
+            );
+        }
+        let machines = discover(&platform, current.as_ref())?;
+        let new = render(&platform, &machines, &paths.secrets)?;
+        if let Some(current) = &current {
+            check_change(current, &ClusterFile::parse(&new)?)?;
+        }
+        Ok(Self {
+            paths,
+            on_disk,
+            current,
+            unfinished: pending.is_some(),
+            machines,
+            new,
+        })
+    }
+
+    fn show(&self) -> Result<()> {
+        println!("{:<20} {:<16} {:<18} GPU", "MACHINE", "ADDRESS", "ROLE");
+        for machine in &self.machines {
+            println!(
+                "{:<20} {:<16} {:<18} {}",
+                machine.hostname,
+                machine.address,
+                machine.role.as_k0sctl(),
+                machine.accelerator.unwrap_or("-")
+            );
+        }
+        let controllers = self
+            .machines
+            .iter()
+            .filter(|machine| machine.role != NodeRole::Worker)
+            .count();
+        if controllers % 2 == 0 {
+            println!("\nWarning: {controllers} controllers are not safer than {}, because more than half must work. Use 1, 3 or 5.", controllers - 1);
+        }
+        if self.unfinished {
+            println!("\n{UNFINISHED}");
+        }
+        match (&self.current, &self.on_disk) {
+            (Some(_), Some(old)) => {
+                let changes = differences(old, &self.new)?;
+                if changes.is_empty() {
+                    println!("\nNothing to change.");
+                } else {
+                    println!("\nChanges:");
+                    changes.iter().for_each(|line| println!("  {line}"));
+                }
+            }
+            _ => println!("\nThis is a new cluster: everything will be installed."),
+        }
+        Ok(())
+    }
+
+    fn confirm(&self, yes: bool) -> Result<()> {
+        confirm_or_require_yes(
+            yes,
+            &format!(
+                "\nPrepare {} machine(s) and apply this?",
+                self.machines.len()
+            ),
+        )
+    }
+
+    fn apply(&self) -> Result<()> {
+        let cluster = ClusterFile::parse(&self.new)?;
+        let nodes = targets(&cluster)?;
+        if nodes.iter().any(|node| !node.is_local()) {
+            tooling::ensure_ssh_client()?;
+        }
+        let controllers: Vec<SshTarget> = cluster
+            .hosts
+            .iter()
+            .filter(|host| host.role != "worker")
+            .map(target_from_host)
+            .collect::<Result<_>>()?;
+        secrets::create(&self.paths.secrets, &controllers)?;
+
+        let folder = self.paths.config.parent().context("no folder")?;
+        fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
+        // It holds the login of the cluster, which must not get into Git.
+        write(&folder.join(".gitignore"), "*\n")?;
+        if self.on_disk.is_none() {
+            write(&self.paths.pending, "first")?;
+            write(&self.paths.config, &self.new)?;
+        }
+        let lock = ClusterOperationLock::acquire(&self.paths.config, "klab up")?;
+        let now = fs::read_to_string(&self.paths.config)?;
+        if now != *self.on_disk.as_ref().unwrap_or(&self.new) {
+            bail!("another klab changed the cluster in the meantime. Run this again");
+        }
+        if !self.paths.pending.exists() {
+            write(&self.paths.pending, "change")?;
+        }
+        for (name, text) in SECURITY_FILES {
+            write(&folder.join(name), text)?;
+        }
+        if now != self.new {
+            atomic_write_with_backup(&self.paths.config, self.new.as_bytes())?;
+        }
+
+        // A machine whose owner turned off the automatic start keeps it off.
+        let mut manual = Vec::new();
+        if let Some(current) = &self.current {
+            let old = targets(current)?;
+            for node in &old {
+                let state = run_remote_script(node, "systemctl is-enabled k0scontroller.service k0sworker.service 2>/dev/null || true\n", false)?;
+                if state.lines().any(|line| line == "disabled") {
+                    manual.push(node.clone());
+                }
+            }
+            power::wake(&old)?;
+            let kubectl = Kubectl::connect(&self.paths.config, current)?;
+            wait_for_api_server(
+                &kubectl.binary,
+                &kubectl.kubeconfig,
+                Duration::from_secs(300),
+            )?;
+        }
+        let result = reconcile(&lock, &self.paths.config, &cluster, &survey(&cluster)?);
+        for node in &manual {
+            run_remote_script(node, "for unit in k0scontroller k0sworker; do if systemctl cat $unit.service >/dev/null 2>&1; then systemctl disable -q $unit.service crio.service; fi; done\n", true)?;
+        }
+        result?;
+        fs::remove_file(&self.paths.pending).context("noting that the work is finished")?;
         println!(
-            "{:<20} {:<16} {:<18} {}",
-            machine.hostname,
-            machine.address,
-            machine.role.as_k0sctl(),
-            machine.accelerator.unwrap_or("-")
+            "\n{} is ready. Test it any time with: klab verify",
+            cluster.name
         );
+        Ok(())
+    }
+}
+
+/// Refuse what cannot be changed by applying a new configuration.
+fn check_change(current: &ClusterFile, new: &ClusterFile) -> Result<()> {
+    for old in &current.hosts {
+        let name = old.hostname.as_deref().unwrap_or(&old.private_address);
+        let Some(host) = new
+            .hosts
+            .iter()
+            .find(|host| host.ssh_address == old.ssh_address && host.ssh_port == old.ssh_port)
+        else {
+            bail!("{name} is in the cluster, but not in klab.yaml any more. Put it back, then run: klab node remove {name}");
+        };
+        if host.role != old.role {
+            bail!("{name} is a {} and cannot become a {} while it is in the cluster. Remove it with `klab node remove {name}`, then add it again", old.role, host.role);
+        }
+        if host.hostname != old.hostname {
+            bail!("the machine {name} is now called {}. Kubernetes knows it by its old name: change it back", host.hostname.as_deref().unwrap_or("?"));
+        }
+    }
+    if new.api_address != current.api_address {
+        bail!("the controller with the address {} must stay the first controller in klab.yaml, because all machines use this address", current.api_address);
+    }
+    Ok(())
+}
+
+fn read_if_exists(path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+fn write(path: &Path, text: &str) -> Result<()> {
+    fs::write(path, text).with_context(|| format!("writing {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{render::tests::machine, ssh::LOCAL};
+
+    fn cluster(machines: &[Machine]) -> (String, ClusterFile) {
+        let platform = Platform::parse("name: lab\nnodes: [{host: local}]").unwrap();
+        let text = render(&platform, machines, Path::new("/keys")).unwrap();
+        let cluster = ClusterFile::parse(&text).unwrap();
+        (text, cluster)
+    }
+
+    #[test]
+    fn the_new_file_is_valid_and_can_grow_and_shrink() {
+        let text = NEW_FILE.replace("NAME", "lab");
+        Platform::parse(&text).unwrap();
+        let more = append_list_item(&text, &["nodes"], "host: \"10.0.0.2\"\nrole: worker").unwrap();
+        assert_eq!(Platform::parse(&more).unwrap().nodes.len(), 2);
+        assert!(more.contains("# none: do not use the GPU"));
+        assert_eq!(remove_list_item(&more, &["nodes"], 1).unwrap(), text);
+        let flow = "name: lab\nnodes: [{host: local}]\n";
+        assert!(append_list_item(flow, &["nodes"], "host: a").is_err());
+    }
+
+    #[test]
+    fn a_generated_cluster_can_lose_a_node() {
+        let (text, _) = cluster(&[
+            machine(LOCAL, NodeRole::ControllerWorker, None),
+            machine("10.0.0.2", NodeRole::Worker, None),
+        ]);
+        let text = remove_list_item(&text, &["spec", "hosts"], 1).unwrap();
+        assert_eq!(ClusterFile::parse(&text).unwrap().hosts.len(), 1);
+    }
+
+    #[test]
+    fn refuses_what_applying_cannot_do() {
+        let first = machine("10.0.0.1", NodeRole::Controller, None);
+        let second = machine("10.0.0.2", NodeRole::Worker, None);
+        let third = machine("10.0.0.3", NodeRole::Controller, None);
+        let (_, old) = cluster(&[first.clone(), second.clone()]);
+        let error = |machines: &[Machine]| {
+            check_change(&old, &cluster(machines).1)
+                .unwrap_err()
+                .to_string()
+        };
+        let mut other_role = second.clone();
+        other_role.role = NodeRole::ControllerWorker;
+        assert!(error(&[first.clone(), other_role]).contains("cannot become"));
+        let mut other_name = second.clone();
+        other_name.hostname = "new".into();
+        assert!(error(&[first.clone(), other_name]).contains("old name"));
+        let other = machine("10.0.0.9", NodeRole::Worker, None);
+        assert!(error(&[first.clone(), other]).contains("klab node remove node-2"));
+        assert!(error(&[third.clone(), first.clone(), second.clone()]).contains("first controller"));
+        check_change(&old, &cluster(&[first, second, third]).1).unwrap();
     }
 }

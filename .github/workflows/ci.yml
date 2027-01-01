@@ -70,16 +70,18 @@ jobs:
           bash tests/distro.sh '${{ matrix.image }}'
 
   cluster:
+    name: ${{ matrix.test }} (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        test: [cluster, platform]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: cargo build --locked
-      - name: Create a cluster, apply again and check it
-        run: bash tests/cluster.sh target/debug/klab
+      - name: Create a cluster, change it and check it
+        run: bash tests/${{ matrix.test }}.sh target/debug/klab

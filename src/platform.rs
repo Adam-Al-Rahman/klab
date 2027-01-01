@@ -116,16 +116,12 @@ impl Platform {
                 bail!("node {}: `shared` is for GPU workers; a controller+worker always runs ordinary containers", node.host);
             }
         }
-        let controllers = self
+        if self
             .nodes
             .iter()
-            .filter(|node| self.role(node) != NodeRole::Worker)
-            .count();
-        if controllers == 0 {
+            .all(|node| self.role(node) == NodeRole::Worker)
+        {
             bail!("one machine must have the role controller or controller+worker");
-        }
-        if controllers % 2 == 0 {
-            bail!("{controllers} controllers are less reliable than {}: the cluster stops when one fails. Use 1, 3 or 5", controllers - 1);
         }
         if self
             .nodes
@@ -196,7 +192,6 @@ mod tests {
         };
         assert!(error(&nodes(&["worker"])).contains("must have the role controller"));
         assert!(error(&nodes(&["controller"])).contains("can run containers"));
-        assert!(error(&nodes(&["controller", "controller+worker"])).contains("1, 3 or 5"));
         assert!(Platform::parse(&nodes(&["controller", "worker", "worker"])).is_ok());
     }
 
