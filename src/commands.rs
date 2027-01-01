@@ -276,6 +276,9 @@ pub fn remove_node(file: &Path, args: NodeRemoveArgs) -> Result<()> {
     if let Some(text) = text.filter(|_| !dry_run) {
         atomic_write_with_backup(file, text.as_bytes())?;
         println!("Removed it from {}.", file.display());
+        if Platform::parse(&text)?.workers() < platform.workers() {
+            println!("Now fit the services to the remaining machines: klab up");
+        }
     }
     Ok(())
 }
