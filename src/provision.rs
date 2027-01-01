@@ -257,7 +257,7 @@ impl RemoteFacts {
         if matches!(accelerator, Accelerator::Amd | Accelerator::Intel) {
             bail!("{} GPU provisioning is not enabled in klab v{}. The host will not be partially configured or labelled as accelerator-ready; AMD/Intel require separately tested driver, runtime and Kubernetes device-plugin providers.", match accelerator { Accelerator::Amd => "AMD", Accelerator::Intel => "Intel", _ => "requested" }, env!("CARGO_PKG_VERSION"));
         }
-        tracing::info!(
+        tracing::debug!(
             hostname = %self.hostname,
             distribution = %self.id,
             version = %self.version_id,

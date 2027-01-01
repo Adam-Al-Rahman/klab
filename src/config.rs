@@ -255,9 +255,21 @@ impl ClusterFile {
             {
                 bail!("spec.hosts[{index}] must set --cri-socket=remote:unix:///var/run/crio/crio.sock in installFlags");
             }
-            let ssh = host
-                .get("ssh")
-                .with_context(|| format!("spec.hosts[{index}].ssh is required"))?;
+            let local = Value::Mapping(
+                [("address", crate::ssh::LOCAL), ("user", crate::ssh::LOCAL)]
+                    .map(|(key, value)| (key.into(), value.into()))
+                    .into_iter()
+                    .collect(),
+            );
+            let is_local = yaml_at_path(host, &["localhost", "enabled"]).and_then(Value::as_bool)
+                == Some(true);
+            let ssh = if is_local {
+                &local
+            } else {
+                host.get("ssh").with_context(|| {
+                    format!("spec.hosts[{index}] needs either ssh or localhost.enabled")
+                })?
+            };
             let ssh_address = ssh
                 .get("address")
                 .and_then(Value::as_str)
@@ -383,10 +395,23 @@ impl ClusterFile {
     }
 }
 
+/// Where klab keeps its own files for this configuration.
+pub(crate) fn state_dir(config: &Path) -> std::path::PathBuf {
+    let parent = config
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if parent.file_name().is_some_and(|name| name == ".klab") {
+        parent.to_path_buf()
+    } else {
+        parent.join(".klab")
+    }
+}
+
 /// Traverse a YAML value using mapping keys. `yaml_serde::Value` does not
 /// implement JSON Pointer; keeping traversal explicit also makes the expected
 /// YAML structure clear at each validation site.
-fn yaml_at_path<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
+pub(crate) fn yaml_at_path<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
     path.iter()
         .try_fold(value, |current, key| current.get(*key))
 }
@@ -616,6 +641,39 @@ pub(crate) fn files_for_new_controller(files: &[Value]) -> Result<Vec<Value>> {
     }
     Ok(result)
 }
+
+pub(crate) const NVIDIA_REPOSITORY: &str =
+    "{name: klab-nvdp, url: 'https://nvidia.github.io/k8s-device-plugin'}";
+
+pub(crate) const NVIDIA_CHART: &str = r#"
+name: klab-nvidia-device-plugin
+chartname: klab-nvdp/nvidia-device-plugin
+version: "0.20.2"
+namespace: nvidia-device-plugin
+order: 10
+timeout: 10m
+forceUpgrade: false
+values: |
+  image:
+    tag: v0.20.2
+  runtimeClassName: nvidia
+  nvidiaDriverRoot: /
+  deviceListStrategy: cdi-annotations
+  failOnInitError: true
+  nfd:
+    enabled: false
+  gfd:
+    enabled: false
+  affinity: {}
+  nodeSelector:
+    nvidia.com/gpu.present: "true"
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+"#;
 
 /// Ensure that native k0s Helm extensions install NVIDIA's device-plugin chart
 /// whenever at least one declared host carries the NVIDIA accelerator label.
@@ -1301,7 +1359,7 @@ fn atomic_write_with_backup(path: &Path, bytes: &[u8]) -> Result<()> {
         .parent()
         .filter(|value| !value.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let backup_dir = parent.join(".klab").join("backups");
+    let backup_dir = state_dir(path).join("backups");
     fs::create_dir_all(&backup_dir)
         .with_context(|| format!("creating backup directory {}", backup_dir.display()))?;
 

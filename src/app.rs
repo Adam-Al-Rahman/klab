@@ -27,6 +27,8 @@ use crate::{
 
 pub fn run(cli: Cli) -> Result<()> {
     match cli.command {
+        Commands::Init(args) => crate::commands::init(&cli.file, &args)?,
+        Commands::Plan(args) => crate::commands::plan(&cli.file, &args)?,
         Commands::Cluster { command } => match command {
             ClusterCommands::Init(args) => crate::init::init_cluster(&cli.config, &args)?,
             ClusterCommands::Validate => {

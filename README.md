@@ -39,6 +39,26 @@ To create the same platform on any machine, keep a template in Git and pass it w
 
 The address must not change later. klab warns when it was given out by DHCP: reserve it in your router or cloud network.
 
+## One file: klab.yaml (new, in progress)
+
+`klab init` writes `klab.yaml`, and `klab plan` shows what it would change, without changing anything:
+
+```yaml
+name: platform
+nodes:
+  - host: local            # this machine; needs no SSH. Or an IP address or SSH name
+    role: controller+worker
+    gpu: auto              # none: do not use the GPU
+overrides:                 # only for urgent fixes
+  kubernetes: v1.36.8+k0s.0
+  charts:
+    cilium: {values: {hubble: {enabled: false}}}
+```
+
+klab generates the k0sctl configuration in `.klab/` from it; `klab plan --full` prints it. `klab up`, which applies the file, comes next. Until then, use the commands below.
+
+For a machine, you can also set `address` (when klab picks the wrong one), `user`, `port` and `key` (when your SSH configuration does not have them), and `shared: true` (a GPU worker that also runs ordinary containers).
+
 ## The operator interface
 
 For a running cluster, node addition is one command. The target may be omitted only when `klab` is running inside the new target node itself; otherwise specify its SSH host or alias:

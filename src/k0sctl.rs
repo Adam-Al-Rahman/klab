@@ -1182,10 +1182,6 @@ pub(crate) fn export_kubeconfig(config: &Path, cluster: &ClusterFile) -> Result<
         bail!("k0sctl returned an empty kubeconfig; refusing to create an empty credential file");
     }
 
-    let parent = config
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
     let safe_name: String = cluster
         .name
         .chars()
@@ -1197,7 +1193,7 @@ pub(crate) fn export_kubeconfig(config: &Path, cluster: &ClusterFile) -> Result<
             }
         })
         .collect();
-    let directory = parent.join(".klab").join("kubeconfig");
+    let directory = crate::config::state_dir(config).join("kubeconfig");
     fs::create_dir_all(&directory).with_context(|| {
         format!(
             "creating private kubeconfig directory {}",

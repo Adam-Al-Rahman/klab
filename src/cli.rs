@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use serde::Deserialize;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -14,6 +15,10 @@ pub struct Cli {
     #[arg(short, long, global = true, default_value = "k0sctl.yaml")]
     pub config: PathBuf,
 
+    /// The file that describes your platform.
+    #[arg(short, long, global = true, default_value = "klab.yaml")]
+    pub file: PathBuf,
+
     /// Increase diagnostic output. Set RUST_LOG for finer filtering.
     #[arg(short, long, global = true)]
     pub verbose: bool,
@@ -24,6 +29,10 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
+    /// Write klab.yaml for a platform on this machine.
+    Init(InitArgs),
+    /// Show what `klab.yaml` would change. Changes nothing.
+    Plan(PlanArgs),
     /// Commands for the existing k0s cluster.
     Cluster {
         #[command(subcommand)]
@@ -34,6 +43,20 @@ pub enum Commands {
         #[command(subcommand)]
         command: NodeCommands,
     },
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct InitArgs {
+    /// Name of the platform: lowercase letters, digits and hyphens.
+    #[arg(default_value = "platform")]
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct PlanArgs {
+    /// Print the complete k0sctl configuration instead of the changes.
+    #[arg(long)]
+    pub full: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -185,11 +208,13 @@ pub struct ConfirmArgs {
     pub dry_run: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum NodeRole {
     Controller,
     Worker,
     #[value(name = "controller+worker")]
+    #[serde(rename = "controller+worker")]
     ControllerWorker,
 }
 
@@ -203,8 +228,10 @@ impl NodeRole {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum GpuMode {
+    #[default]
     Auto,
     None,
     Nvidia,

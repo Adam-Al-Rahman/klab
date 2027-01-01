@@ -1,0 +1,220 @@
+//! `klab.yaml`: the one file that describes a platform.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    net::IpAddr,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{bail, Context, Result};
+use serde::Deserialize;
+use serde_yaml::{Mapping, Value};
+
+use crate::{
+    cli::{GpuMode, NodeRole},
+    ssh::LOCAL,
+};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Platform {
+    pub name: String,
+    pub nodes: Vec<Node>,
+    #[serde(default)]
+    pub overrides: Overrides,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    /// `local`, an IP address, a DNS name or an OpenSSH alias.
+    pub host: String,
+    role: Option<NodeRole>,
+    #[serde(default)]
+    pub gpu: GpuMode,
+    /// Let ordinary containers run on this GPU worker too.
+    #[serde(default)]
+    pub shared: bool,
+    /// The address Kubernetes uses. Normally found by klab.
+    pub address: Option<IpAddr>,
+    pub user: Option<String>,
+    pub port: Option<u16>,
+    pub key: Option<PathBuf>,
+}
+
+/// Other versions and settings than klab's tested ones, for urgent fixes.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Overrides {
+    /// For example v1.36.9+k0s.0
+    pub kubernetes: Option<String>,
+    /// By the name of the chart: cilium, openebs, flux-operator, flux-instance.
+    #[serde(default)]
+    pub charts: BTreeMap<String, ChartOverride>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChartOverride {
+    pub version: Option<String>,
+    /// Merged into klab's own values.
+    #[serde(default)]
+    pub values: Mapping,
+}
+
+impl Platform {
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => bail!(
+                "{} does not exist. Create it with: klab init",
+                path.display()
+            ),
+            Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
+        };
+        Self::parse(&text).with_context(|| format!("{} is not valid", path.display()))
+    }
+
+    pub fn parse(text: &str) -> Result<Self> {
+        let platform: Self = serde_yaml::from_str(text)?;
+        platform.validate()?;
+        Ok(platform)
+    }
+
+    /// The machine whose address is the address of the Kubernetes API.
+    pub fn first_controller(&self) -> &Node {
+        self.nodes
+            .iter()
+            .find(|node| self.role(node) != NodeRole::Worker)
+            .expect("validated: there is a controller")
+    }
+
+    pub fn role(&self, node: &Node) -> NodeRole {
+        node.role.unwrap_or(NodeRole::ControllerWorker)
+    }
+
+    fn validate(&self) -> Result<()> {
+        check_name(&self.name)?;
+        if self.nodes.is_empty() {
+            bail!("`nodes` needs at least one machine, for example: - host: {LOCAL}");
+        }
+        let mut seen = BTreeSet::new();
+        for node in &self.nodes {
+            if node.role.is_none() && self.nodes.len() > 1 {
+                bail!("node {}: with several machines, each needs a `role`: controller, worker or controller+worker", node.host);
+            }
+            if !seen.insert((&node.host, node.port)) {
+                bail!("node {} is listed twice", node.host);
+            }
+            if node.host == LOCAL
+                && (node.user.is_some() || node.port.is_some() || node.key.is_some())
+            {
+                bail!("node {LOCAL} is this machine and needs no `user`, `port` or `key`");
+            }
+            if node.shared && self.role(node) != NodeRole::Worker {
+                bail!("node {}: `shared` is for GPU workers; a controller+worker always runs ordinary containers", node.host);
+            }
+        }
+        let controllers = self
+            .nodes
+            .iter()
+            .filter(|node| self.role(node) != NodeRole::Worker)
+            .count();
+        if controllers == 0 {
+            bail!("one machine must have the role controller or controller+worker");
+        }
+        if controllers % 2 == 0 {
+            bail!("{controllers} controllers are less reliable than {}: the cluster stops when one fails. Use 1, 3 or 5", controllers - 1);
+        }
+        if self
+            .nodes
+            .iter()
+            .all(|node| self.role(node) == NodeRole::Controller)
+        {
+            bail!("no machine can run containers: add a worker, or use the role controller+worker");
+        }
+        Ok(())
+    }
+}
+
+/// Names become part of Kubernetes names and of folders.
+fn check_name(name: &str) -> Result<()> {
+    if name.len() > 40 || name.contains('.') || !crate::provision::is_rfc1123_hostname(name) {
+        bail!("the name {name:?} may only have lowercase letters, digits and hyphens, and at most 40 of them");
+    }
+    Ok(())
+}
+
+/// Put `changes` over `base`: mappings are merged, everything else is replaced.
+pub fn merge(base: &mut Value, changes: &Value) {
+    match (base, changes) {
+        (Value::Mapping(base), Value::Mapping(changes)) => {
+            for (key, change) in changes {
+                match base.get_mut(key) {
+                    Some(value) => merge(value, change),
+                    None => {
+                        base.insert(key.clone(), change.clone());
+                    }
+                }
+            }
+        }
+        (base, changes) => *base = changes.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn error(text: &str) -> String {
+        format!("{:#}", Platform::parse(text).unwrap_err())
+    }
+
+    #[test]
+    fn the_smallest_file_is_one_machine() {
+        let platform = Platform::parse("name: laptop\nnodes:\n  - host: local\n").unwrap();
+        let node = platform.first_controller();
+        assert_eq!(platform.role(node), NodeRole::ControllerWorker);
+        assert_eq!(node.gpu, GpuMode::Auto);
+    }
+
+    #[test]
+    fn several_machines_need_roles() {
+        let text = "name: a\nnodes:\n  - host: local\n  - host: 10.0.0.2\n    role: worker\n";
+        assert!(error(text).contains("needs a `role`"));
+    }
+
+    #[test]
+    fn refuses_clusters_that_cannot_work() {
+        let nodes = |roles: &[&str]| {
+            let mut text = "name: a\nnodes:\n".to_owned();
+            for (index, role) in roles.iter().enumerate() {
+                text += &format!("  - {{host: 10.0.0.{index}, role: {role}}}\n");
+            }
+            text
+        };
+        assert!(error(&nodes(&["worker"])).contains("must have the role controller"));
+        assert!(error(&nodes(&["controller"])).contains("can run containers"));
+        assert!(error(&nodes(&["controller", "controller+worker"])).contains("1, 3 or 5"));
+        assert!(Platform::parse(&nodes(&["controller", "worker", "worker"])).is_ok());
+    }
+
+    #[test]
+    fn misspelt_settings_are_errors() {
+        assert!(error("name: a\nnodes: [{host: local, gpus: none}]\n").contains("gpus"));
+        assert!(error("name: A b\nnodes: [{host: local}]\n").contains("lowercase"));
+        assert!(error("name: a\nnodes: [{host: local}, {host: local}]\n").contains("role"));
+    }
+
+    #[test]
+    fn overrides_change_only_what_they_name() {
+        let mut base: Value = serde_yaml::from_str("a: {b: 1, c: 2}\nd: [1, 2]").unwrap();
+        merge(
+            &mut base,
+            &serde_yaml::from_str("a: {b: 3}\nd: [4]").unwrap(),
+        );
+        let expected: Value = serde_yaml::from_str("a: {b: 3, c: 2}\nd: [4]").unwrap();
+        assert_eq!(base, expected);
+    }
+}

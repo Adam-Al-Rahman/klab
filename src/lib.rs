@@ -1,10 +1,13 @@
 pub mod app;
 pub mod cli;
+mod commands;
 pub mod config;
 pub mod init;
 pub mod k0sctl;
 pub mod operation_lock;
+pub mod platform;
 pub mod provision;
 mod remove;
+pub mod render;
 pub mod ssh;
 pub mod tooling;

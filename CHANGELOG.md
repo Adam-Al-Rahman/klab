@@ -2,6 +2,12 @@
 
 klab follows [semantic versioning](https://semver.org). While the version is 0.x, a minor release may change commands or defaults.
 
+## Unreleased
+
+- New: `klab.yaml` describes a platform in one file. `klab init` writes it and `klab plan` shows what it would change. Applying it follows in the next change; the existing commands work as before.
+- klab can prepare the machine it runs on without SSH (`localhost` in k0sctl).
+- Log lines go to the error stream, so that the output of a command can be used by other programs.
+
 ## 0.2.0 - 2026-12-30
 
 - New: `klab cluster init` writes `k0sctl.yaml` for a new cluster. It finds the machine's address, login and GPU, and can fill in your own template.
