@@ -237,8 +237,12 @@ pub fn apply(kubectl: &Kubectl, platform: &Platform, store: &mut Store) -> Resul
     )?;
     let manifest = manifest(platform, store)?;
     send(kubectl, &manifest)?;
+    let postgres = platform.services.enabled().any(|name| name == "postgres");
     let mut shown = Vec::new();
     wait(end, "the services", || {
+        if postgres {
+            drop_lost_copy(kubectl)?;
+        }
         let waiting = waiting(
             &kubectl.items_in("flux-system", "kustomizations.kustomize.toolkit.fluxcd.io")?,
             &manifest,
@@ -290,6 +294,54 @@ fn is_passing(answer: &str) -> bool {
     ]
     .iter()
     .any(|part| answer.contains(part))
+}
+
+/// With one machine left, PostgreSQL goes back to one copy. Its operator never
+/// removes a copy that cannot start, such as one whose machine is gone.
+fn drop_lost_copy(kubectl: &Kubectl) -> Result<()> {
+    let clusters = kubectl.items_in("postgres", "clusters.postgresql.cnpg.io")?;
+    let Some(cluster) = clusters.first() else {
+        return Ok(());
+    };
+    for name in lost_copies(cluster, &kubectl.items_in("postgres", "pods")?) {
+        for kind in ["pvc", "pod"] {
+            let (deleted, answer) = kubectl.send(
+                &[
+                    "-n",
+                    "postgres",
+                    "delete",
+                    kind,
+                    &name,
+                    "--ignore-not-found",
+                    "--wait=false",
+                ],
+                "",
+            )?;
+            if !deleted {
+                bail!("removing a copy of the database without a machine: {answer}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Never the primary, and nothing that has a machine.
+fn lost_copies(cluster: &Value, pods: &[Value]) -> Vec<String> {
+    let primary = cluster["status"]["currentPrimary"].as_str();
+    let works = cluster["status"]["readyInstances"].as_u64() >= Some(1);
+    if cluster["spec"]["instances"] != 1 || primary.is_none() || !works {
+        return Vec::new();
+    }
+    pods.iter()
+        .filter(|pod| {
+            pod["metadata"]["labels"]["cnpg.io/cluster"] == "postgres"
+                && pod["metadata"]["labels"]["cnpg.io/podRole"] == "instance"
+                && pod["spec"]["nodeName"].is_null()
+        })
+        .filter_map(|pod| pod["metadata"]["name"].as_str())
+        .filter(|name| Some(*name) != primary)
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Modules that do not run the wanted version yet, with the reason.
@@ -612,6 +664,28 @@ mod tests {
             "name: lab\nnodes: [{{host: local}}]\nservices: {services}"
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn only_a_copy_without_a_machine_is_dropped() {
+        let pod = |name: &str, node: Option<&str>| {
+            json!({
+                "metadata": {"name": name, "labels": {"cnpg.io/cluster": "postgres", "cnpg.io/podRole": "instance"}},
+                "spec": {"nodeName": node},
+            })
+        };
+        let cluster = |wanted: u8, primary: &str| json!({"spec": {"instances": wanted}, "status": {"currentPrimary": primary, "readyInstances": 1}});
+        let pods = [pod("postgres-1", Some("a")), pod("postgres-2", None)];
+        assert_eq!(
+            lost_copies(&cluster(1, "postgres-1"), &pods),
+            ["postgres-2"]
+        );
+        // Two are wanted, it is the primary, or it runs.
+        assert!(lost_copies(&cluster(2, "postgres-1"), &pods).is_empty());
+        assert!(lost_copies(&cluster(1, "postgres-2"), &pods).is_empty());
+        let both = [pod("postgres-1", Some("a")), pod("postgres-2", Some("b"))];
+        assert!(lost_copies(&cluster(1, "postgres-1"), &both).is_empty());
+        assert!(lost_copies(&json!({"spec": {"instances": 1}}), &pods).is_empty());
     }
 
     #[test]
