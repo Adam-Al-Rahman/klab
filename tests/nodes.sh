@@ -52,7 +52,7 @@ services:
 apps:
   shop:
     image: docker.io/library/python:3.14-alpine
-    command: [python3, -uc, "import http.server, os; http.server.ThreadingHTTPServer(('', int(os.environ['PORT'])), http.server.SimpleHTTPRequestHandler).serve_forever()"]
+    command: $HELLO
     port: 8000
     user: 1000
     health: /etc/hostname
@@ -108,6 +108,29 @@ until_ok copied
 timed "$KLAB" stop --yes
 timed "$KLAB" start
 until_ok copied
+
+# Public access, seen from another computer: this one is none of the three.
+start_authority 192.168.122.1
+cp klab.yaml closed.yaml
+python3 - <<'PY'
+text = open("klab.yaml").read()
+open("klab.yaml", "w").write(text.replace("    port: 8000\n", "    port: 8000\n    domain: shop.example.com\n    login: /login\n"))
+PY
+echo 'certificates: {email: test@example.com, server: "https://192.168.122.1:14000/dir", ca: ca.crt}' >> klab.yaml
+allow_authority
+timed "$KLAB" up --yes | tee up
+entry=$(k -n gateway get service gateway -o 'jsonpath={.status.loadBalancer.ingress[*].ip}')
+grep -q "$entry" up
+curl -fsS -d "{\"ip\": \"$entry\"}" http://127.0.0.1:8055/set-default-ipv4
+k -n gateway delete pod --all >/dev/null # asks for the certificate again
+visit() { curl -fsS --connect-timeout 5 --cacert root.pem --resolve "shop.example.com:443:$entry" https://shop.example.com/; }
+until_ok visit
+# The limits count visitors by address: it must be the real one.
+visit > page; cat page; grep -q 'hello 192.168.122.1$' page
+cp closed.yaml klab.yaml
+"$KLAB" up --yes
+for _ in $(seq 30); do visit >/dev/null 2>&1 || break; sleep 2; done
+refuse visit
 
 # One machine less. Its database copy is not the only one.
 refuse "$KLAB" node remove 192.168.122.13 --yes
