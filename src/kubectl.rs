@@ -49,8 +49,17 @@ impl Kubectl {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
+    /// All objects of a kind, in all namespaces.
     pub fn items(&self, resource: &str) -> Result<Vec<JsonValue>> {
-        let text = self.read(&["get", resource, "-o", "json"])?;
+        self.list(resource, &["get", resource, "-A", "-o", "json"])
+    }
+
+    pub fn items_in(&self, namespace: &str, resource: &str) -> Result<Vec<JsonValue>> {
+        self.list(resource, &["-n", namespace, "get", resource, "-o", "json"])
+    }
+
+    fn list(&self, resource: &str, arguments: &[&str]) -> Result<Vec<JsonValue>> {
+        let text = self.read(arguments)?;
         let list: JsonValue = serde_json::from_str(&text)
             .with_context(|| format!("parsing the {resource} list from Kubernetes"))?;
         Ok(list["items"].as_array().cloned().unwrap_or_default())

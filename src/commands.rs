@@ -12,7 +12,10 @@ use anyhow::{bail, Context, Result};
 
 use crate::{
     app::{confirm_or_require_yes, reconcile, survey, target_from_host},
-    cli::{GpuMode, InitArgs, NodeAddArgs, NodeRemoveArgs, NodeRole, PlanArgs, StopArgs, UpArgs},
+    cli::{
+        GpuMode, InitArgs, LoginArgs, NodeAddArgs, NodeRemoveArgs, NodeRole, PlanArgs, StopArgs,
+        UpArgs,
+    },
     config::{
         append_list_item, atomic_write_with_backup, remove_list_item, yaml_quote, ClusterFile,
     },
@@ -22,7 +25,7 @@ use crate::{
     platform::Platform,
     power, remove,
     render::{differences, discover, render, target, Machine, SECURITY_FILES},
-    secrets,
+    secrets, services,
     ssh::{run_remote_script, SshTarget},
     tooling,
 };
@@ -35,12 +38,17 @@ nodes:
   - host: local # this machine; others: IP address or SSH name
     role: controller+worker
     gpu: auto # none: do not use the GPU
+services:
+  postgres: on # databases
+  rustfs: on # S3 storage for files
 ";
 
 /// Where klab keeps what it makes from a `klab.yaml`.
 pub struct Paths {
     /// The generated k0sctl configuration.
     config: PathBuf,
+    /// What Flux was told to install. Without passwords.
+    services: PathBuf,
     /// Exists while a `klab up` is not finished. Contains `first` when it
     /// makes a new cluster.
     pending: PathBuf,
@@ -53,6 +61,7 @@ impl Paths {
         let home = std::env::var_os("HOME").context("HOME is not set")?;
         Ok(Self {
             pending: config.with_file_name("pending"),
+            services: config.with_file_name("services.yaml"),
             config,
             secrets: Path::new(&home).join(".klab-secrets").join(name),
         })
@@ -99,8 +108,17 @@ pub fn plan(file: &Path, args: &PlanArgs) -> Result<()> {
 pub fn up(file: &Path, args: &UpArgs) -> Result<()> {
     let change = Change::prepare(file, Platform::load(file)?)?;
     change.show()?;
+    change.check_removals(&args.remove)?;
     change.confirm(args.yes)?;
     change.apply()
+}
+
+pub fn login(file: &Path, args: &LoginArgs) -> Result<()> {
+    let platform = Platform::load(file)?;
+    let (paths, cluster) = existing(file)?;
+    let kubectl = Kubectl::connect(&paths.config, &cluster)?;
+    let mut store = secrets::Store::open(&paths.secrets)?;
+    services::login(&kubectl, &platform, &mut store, &args.service)
 }
 
 pub fn create_secrets(file: &Path) -> Result<()> {
@@ -163,6 +181,7 @@ pub fn add_node(file: &Path, args: &NodeAddArgs) -> Result<()> {
         println!("\nDry run: nothing was changed.");
         return Ok(());
     }
+    change.check_removals(&[])?;
     change.confirm(args.yes)?;
     atomic_write_with_backup(file, text.as_bytes())?;
     println!("Added {host} to {}.", file.display());
@@ -260,6 +279,17 @@ pub fn verify(file: &Path) -> Result<()> {
             .mode();
         Ok(mode & 0o077 == 0)
     };
+    let mut waiting = power::not_ready(&kubectl.items("pods")?, None);
+    if let Some(text) = read_if_exists(&paths.services)? {
+        waiting.extend(services::waiting(
+            &kubectl.items_in("flux-system", "kustomizations.kustomize.toolkit.fluxcd.io")?,
+            &serde_yaml::from_str(&text)?,
+        ));
+    }
+    if !waiting.is_empty() {
+        bail!("not ready:\n  {}", waiting.join("\n  "));
+    }
+    println!("All services are ready.");
     println!("\nSecurity:");
     let mut failed = 0;
     for (name, result) in [
@@ -337,10 +367,7 @@ spec:
 
 /// Store a password, and search for it in the files of the database.
 fn stores_encrypted(kubectl: &Kubectl, cluster: &ClusterFile) -> Result<bool> {
-    let random: String = secrets::random()?
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let random = secrets::hex(&secrets::random()?);
     let (name, value) = random.split_at(16);
     let name = format!("klab-verify-{name}");
     let secret = format!(
@@ -395,6 +422,10 @@ struct Change {
     unfinished: bool,
     machines: Vec<Machine>,
     new: String,
+    platform: Platform,
+    /// What Flux was told to install until now.
+    old_services: Option<String>,
+    new_services: String,
 }
 
 impl Change {
@@ -421,7 +452,12 @@ impl Change {
         if let Some(current) = &current {
             check_change(current, &ClusterFile::parse(&new)?)?;
         }
+        let old_services = read_if_exists(&paths.services)?;
+        let new_services = serde_yaml::to_string(&services::manifest(&platform))?;
         Ok(Self {
+            platform,
+            old_services,
+            new_services,
             paths,
             on_disk,
             current,
@@ -455,7 +491,12 @@ impl Change {
         }
         match (&self.current, &self.on_disk) {
             (Some(_), Some(old)) => {
-                let changes = differences(old, &self.new)?;
+                let mut changes = differences(old, &self.new)?;
+                if let Some(old) = &self.old_services {
+                    changes.extend(differences(old, &self.new_services)?);
+                } else {
+                    changes.push("+ services: (new)".to_owned());
+                }
                 if changes.is_empty() {
                     println!("\nNothing to change.");
                 } else {
@@ -464,6 +505,20 @@ impl Change {
                 }
             }
             _ => println!("\nThis is a new cluster: everything will be installed."),
+        }
+        Ok(())
+    }
+
+    /// A service takes its data with it, so a changed word in a file is not enough.
+    fn check_removals(&self, wanted: &[String]) -> Result<()> {
+        let Some(old) = &self.old_services else {
+            return Ok(());
+        };
+        let on: Vec<&str> = self.platform.services.enabled().collect();
+        for name in services::installed(&serde_yaml::from_str(old)?) {
+            if !on.contains(&name.as_str()) && !wanted.contains(&name) {
+                bail!("{name} is off in klab.yaml, but it is installed and may have data. To remove it from the cluster with its data: klab up --remove {name}");
+            }
         }
         Ok(())
     }
@@ -539,6 +594,10 @@ impl Change {
             run_remote_script(node, "for unit in k0scontroller k0sworker; do if systemctl cat $unit.service >/dev/null 2>&1; then systemctl disable -q $unit.service crio.service; fi; done\n", true)?;
         }
         result?;
+        let kubectl = Kubectl::connect(&self.paths.config, &cluster)?;
+        let mut store = secrets::Store::open(&self.paths.secrets)?;
+        write(&self.paths.services, &self.new_services)?;
+        services::apply(&kubectl, &self.platform, &mut store)?;
         fs::remove_file(&self.paths.pending).context("noting that the work is finished")?;
         println!(
             "\n{} is ready. Test it any time with: klab verify",

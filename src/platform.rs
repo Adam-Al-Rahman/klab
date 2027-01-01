@@ -22,7 +22,44 @@ pub struct Platform {
     pub name: String,
     pub nodes: Vec<Node>,
     #[serde(default)]
+    pub services: Services,
+    #[serde(default)]
     pub overrides: Overrides,
+}
+
+/// Which services to install. What is not mentioned is off.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Services {
+    postgres: Switch,
+    rustfs: Switch,
+}
+
+impl Services {
+    pub fn enabled(&self) -> impl Iterator<Item = &'static str> {
+        [("postgres", self.postgres), ("rustfs", self.rustfs)]
+            .into_iter()
+            .filter(|(_, switch)| switch.0)
+            .map(|(name, _)| name)
+    }
+}
+
+/// `on` or `off`. YAML itself knows only `true` and `false`.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(try_from = "Value")]
+struct Switch(bool);
+
+impl TryFrom<Value> for Switch {
+    type Error = String;
+
+    fn try_from(value: Value) -> Result<Self, String> {
+        match (value.as_bool(), value.as_str()) {
+            (Some(on), _) => Ok(Self(on)),
+            (_, Some("on")) => Ok(Self(true)),
+            (_, Some("off")) => Ok(Self(false)),
+            _ => Err("a service is either on or off".to_owned()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -52,6 +89,8 @@ pub struct Overrides {
     /// By the name of the chart: cilium, openebs, flux-operator, flux-instance.
     #[serde(default)]
     pub charts: BTreeMap<String, ChartOverride>,
+    /// Another commit of the modules than the one klab was tested with.
+    pub modules: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -130,6 +169,11 @@ impl Platform {
         {
             bail!("no machine can run containers: add a worker, or use the role controller+worker");
         }
+        if let Some(commit) = &self.overrides.modules {
+            if commit.len() != 40 || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                bail!("overrides.modules must be a complete commit: 40 letters and digits");
+            }
+        }
         Ok(())
     }
 }
@@ -200,6 +244,23 @@ mod tests {
         assert!(error("name: a\nnodes: [{host: local, gpus: none}]\n").contains("gpus"));
         assert!(error("name: A b\nnodes: [{host: local}]\n").contains("lowercase"));
         assert!(error("name: a\nnodes: [{host: local}, {host: local}]\n").contains("role"));
+    }
+
+    #[test]
+    fn services_are_on_or_off() {
+        let with =
+            |services: &str| format!("name: a\nnodes: [{{host: local}}]\nservices: {services}\n");
+        let on = |services: &str| -> Vec<&str> {
+            Platform::parse(&with(services))
+                .unwrap()
+                .services
+                .enabled()
+                .collect()
+        };
+        assert_eq!(on("{postgres: on, rustfs: off}"), ["postgres"]);
+        assert_eq!(on("{rustfs: true}"), ["rustfs"]);
+        assert!(error(&with("{postgres: maybe}")).contains("on or off"));
+        assert!(error(&with("{mysql: on}")).contains("mysql"));
     }
 
     #[test]

@@ -225,3 +225,7 @@ spec:
                             - op: add
                               path: /spec/template/spec/containers/0/args/-
                               value: --feature-gates=CancelHealthCheckOnNewRevision=true
+                            # Look every 5 seconds whether what a service waits for is ready.
+                            - op: add
+                              path: /spec/template/spec/containers/0/args/-
+                              value: --requeue-dependency=5s

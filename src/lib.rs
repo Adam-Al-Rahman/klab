@@ -12,5 +12,6 @@ pub mod provision;
 mod remove;
 pub mod render;
 mod secrets;
+mod services;
 pub mod ssh;
 pub mod tooling;

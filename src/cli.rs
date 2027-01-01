@@ -44,6 +44,8 @@ pub enum Commands {
     Start,
     /// Stop the platform, databases last. All data is kept.
     Stop(StopArgs),
+    /// Open a service as its administrator. Only this computer can use it.
+    Login(LoginArgs),
     /// The keys of the platform, in ~/.klab-secrets/.
     Secrets {
         #[command(subcommand)]
@@ -76,7 +78,16 @@ pub struct PlanArgs {
 }
 
 #[derive(Debug, Clone, Args)]
+pub struct LoginArgs {
+    /// A service that is on in klab.yaml, such as postgres or rustfs.
+    pub service: String,
+}
+
+#[derive(Debug, Clone, Args)]
 pub struct UpArgs {
+    /// Really remove a service that is off in klab.yaml, with its data.
+    #[arg(long, value_name = "SERVICE")]
+    pub remove: Vec<String>,
     /// Do not ask before changing machines.
     #[arg(long)]
     pub yes: bool,

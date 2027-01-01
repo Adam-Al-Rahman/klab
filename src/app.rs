@@ -41,6 +41,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Commands::Verify => crate::commands::verify(&cli.file)?,
         Commands::Start => crate::commands::start(&cli.file)?,
         Commands::Stop(args) => crate::commands::stop(&cli.file, &args)?,
+        Commands::Login(args) => crate::commands::login(&cli.file, &args)?,
         Commands::Secrets {
             command: SecretsCommands::Create,
         } => crate::commands::create_secrets(&cli.file)?,

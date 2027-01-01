@@ -2,10 +2,12 @@
 //! the controllers, never in Git, in logs or in the arguments of a command.
 
 use std::{
+    collections::BTreeMap,
     fs::{self, DirBuilder, OpenOptions, Permissions},
     io::{Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
-    path::Path,
+    path::{Path, PathBuf},
+    process::Command,
 };
 
 use anyhow::{bail, Context, Result};
@@ -15,6 +17,7 @@ use sha2::{Digest, Sha256};
 use crate::ssh::{run_remote_script, SshTarget};
 
 pub const ENCRYPTION: &str = "encryption-config.yaml";
+const PASSWORDS: &str = "passwords.yaml";
 
 /// A cluster with data, and the key that it uses now.
 const KEY_IN_USE: &str = "\
@@ -101,6 +104,110 @@ fn write_private(path: &Path, text: &str) -> Result<()> {
     fs::rename(&temporary, path).with_context(|| format!("creating {}", path.display()))
 }
 
+/// Passwords and certificate authorities. Made when first asked for, and then
+/// always the same, so that a platform can be built again with its old data.
+pub struct Store {
+    folder: PathBuf,
+    passwords: BTreeMap<String, String>,
+    changed: bool,
+}
+
+impl Store {
+    pub fn open(folder: &Path) -> Result<Self> {
+        let path = folder.join(PASSWORDS);
+        let passwords = match fs::read_to_string(&path) {
+            Ok(text) => serde_yaml::from_str(&text)
+                .with_context(|| format!("{} is damaged", path.display()))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
+        };
+        Ok(Self {
+            folder: folder.to_owned(),
+            passwords,
+            changed: false,
+        })
+    }
+
+    pub fn password(&mut self, name: &str) -> Result<String> {
+        if let Some(password) = self.passwords.get(name) {
+            return Ok(password.clone());
+        }
+        // Letters and digits only, so that it fits into addresses unchanged.
+        let password = hex(&random()?);
+        self.passwords.insert(name.to_owned(), password.clone());
+        self.changed = true;
+        Ok(password)
+    }
+
+    pub fn save(&mut self) -> Result<()> {
+        if self.changed {
+            write_private(
+                &self.folder.join(PASSWORDS),
+                &serde_yaml::to_string(&self.passwords)?,
+            )?;
+            self.changed = false;
+        }
+        Ok(())
+    }
+
+    /// A certificate authority for ten years: its certificate and its key.
+    pub fn authority(&mut self, name: &str, title: &str) -> Result<(String, String)> {
+        let path = |ending: &str| self.folder.join(format!("{name}.{ending}"));
+        let (key, certificate) = (path("key"), path("crt"));
+        if !key.exists() {
+            if certificate.exists() {
+                bail!(
+                    "{} is missing, but its certificate is there. Restore the key from your backup",
+                    key.display()
+                );
+            }
+            write_private(
+                &key,
+                &openssl(&["ecparam", "-name", "prime256v1", "-genkey", "-noout"])?,
+            )?;
+        }
+        if !certificate.exists() {
+            let key = key.to_str().context("the path is not valid text")?;
+            let text = openssl(&[
+                "req",
+                "-x509",
+                "-new",
+                "-key",
+                key,
+                "-sha256",
+                "-days",
+                "3650",
+                "-subj",
+                &format!("/CN=klab {title}"),
+                "-addext",
+                "basicConstraints=critical,CA:TRUE,pathlen:0",
+                "-addext",
+                "keyUsage=critical,keyCertSign,cRLSign",
+            ])?;
+            write_private(&certificate, &text)?;
+        }
+        Ok((fs::read_to_string(certificate)?, fs::read_to_string(key)?))
+    }
+}
+
+fn openssl(arguments: &[&str]) -> Result<String> {
+    let output = Command::new("openssl")
+        .args(arguments)
+        .output()
+        .context("klab makes certificates with openssl. Install it: sudo apt install openssl")?;
+    if !output.status.success() {
+        bail!(
+            "openssl: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    String::from_utf8(output.stdout).context("reading the answer of openssl")
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 pub fn random() -> Result<[u8; 32]> {
     let mut bytes = [0; 32];
     fs::File::open("/dev/urandom")
@@ -131,5 +238,31 @@ mod tests {
         create(&folder, &[]).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), first);
         assert_eq!(mode(&path), 0o600);
+    }
+
+    #[test]
+    fn passwords_and_authorities_stay_the_same() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(folder.path()).unwrap();
+        let (first, other) = (store.password("a").unwrap(), store.password("b").unwrap());
+        assert!(first.len() == 64 && first != other);
+        store.save().unwrap();
+        let authority = store.authority("ca", "test").unwrap();
+        assert!(authority.0.contains("BEGIN CERTIFICATE"));
+        // CloudNativePG reads only this format.
+        assert!(authority.1.contains("BEGIN EC PRIVATE KEY"));
+
+        let mut again = Store::open(folder.path()).unwrap();
+        assert_eq!(again.password("a").unwrap(), first);
+        assert_eq!(again.authority("ca", "test").unwrap(), authority);
+        for name in ["passwords.yaml", "ca.key"] {
+            let mode = fs::metadata(folder.path().join(name))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        fs::remove_file(folder.path().join("ca.key")).unwrap();
+        assert!(again.authority("ca", "test").is_err());
     }
 }

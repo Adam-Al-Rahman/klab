@@ -400,7 +400,8 @@ fn children(value: &Value) -> Option<BTreeMap<String, Value>> {
                 .map(|(index, item)| {
                     let name = ["hostname", "name"]
                         .iter()
-                        .find_map(|key| item.get(*key)?.as_str().map(str::to_owned));
+                        .find_map(|key| item.get(*key)?.as_str().map(str::to_owned))
+                        .or_else(|| Some(item.get("metadata")?.get("name")?.as_str()?.to_owned()));
                     (name.unwrap_or_else(|| index.to_string()), item.clone())
                 })
                 .collect(),

@@ -54,6 +54,9 @@ nodes:
   - host: local            # this machine; needs no SSH. Or an IP address or SSH name
     role: controller+worker
     gpu: auto              # none: do not use the GPU
+services:                  # what is not mentioned is off
+  postgres: on             # databases, run by CloudNativePG
+  rustfs: on               # S3 storage for files
 overrides:                 # only for urgent fixes
   kubernetes: v1.36.8+k0s.0
   charts:
@@ -63,6 +66,7 @@ overrides:                 # only for urgent fixes
 | Command | What it does |
 |---|---|
 | `klab status` | Shows the nodes, and the applications that are not ready |
+| `klab login SERVICE` | Opens a service as its administrator: a database prompt, or a website that only your computer can open |
 | `klab stop`, `klab start` | Stops everything, databases last, and starts it again. Data is kept |
 | `klab node add HOST --role worker` | Writes the machine into `klab.yaml` and adds it to the cluster |
 | `klab node remove NODE` | Moves the containers away, then removes the machine from both |
@@ -72,6 +76,8 @@ overrides:                 # only for urgent fixes
 All commands are safe to repeat. Commands that change machines ask first; `--yes` skips the question.
 
 **Keys:** they are in `~/.klab-secrets/<name>/`, readable by you only, and never in Git. Keep a copy outside the machine: without it, a backup of the cluster cannot be read. klab refuses to work with a missing or different key instead of making the cluster's passwords unreadable.
+
+**Services:** each one is a module in [kubernetes-orchestration](https://github.com/Adam-Al-Rahman/kubernetes-orchestration/tree/main/modules), which Flux installs from the exact commit that this version of klab was tested with. klab makes their passwords. Turning off a service that is installed needs `klab up --remove SERVICE`, because its data goes too.
 
 **Generated files:** klab keeps the k0sctl configuration and the login of the cluster in `.klab/`, which Git ignores. Do not edit them. `klab plan --full` prints the configuration.
 
