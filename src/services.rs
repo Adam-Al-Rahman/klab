@@ -223,11 +223,32 @@ fn send(kubectl: &Kubectl, manifest: &Value) -> Result<()> {
         "-f",
         "-",
     ];
-    let (accepted, answer) = kubectl.send(&arguments, &manifest.to_string())?;
-    if !accepted {
-        bail!("Kubernetes refused a part of the platform: {answer}");
+    let text = manifest.to_string();
+    let end = Instant::now() + Duration::from_secs(120);
+    loop {
+        let (accepted, answer) = kubectl.send(&arguments, &text)?;
+        if accepted {
+            return Ok(());
+        }
+        if !is_passing(&answer) || Instant::now() >= end {
+            bail!("Kubernetes refused a part of the platform: {answer}");
+        }
+        thread::sleep(Duration::from_secs(3));
     }
-    Ok(())
+}
+
+/// Answers of a Kubernetes whose parts are still starting, not about the manifest.
+fn is_passing(answer: &str) -> bool {
+    [
+        "unable to handle the request",
+        "connection refused",
+        "failed calling webhook",
+        "etcdserver: ",
+        "TLS handshake timeout",
+        "unexpected EOF",
+    ]
+    .iter()
+    .any(|part| answer.contains(part))
 }
 
 /// Modules that do not run the wanted version yet, with the reason.
@@ -486,6 +507,19 @@ mod tests {
             "name: lab\nnodes: [{{host: local}}]\nservices: {services}"
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn tries_again_only_when_that_can_help() {
+        assert!(is_passing(
+            "error validating data: the server is currently unable to handle the request"
+        ));
+        assert!(!is_passing(
+            "Secret \"x\" is invalid: metadata.name: Invalid value"
+        ));
+        assert!(!is_passing(
+            "secrets is forbidden: User cannot create resource"
+        ));
     }
 
     #[test]
