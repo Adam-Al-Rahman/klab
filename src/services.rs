@@ -14,7 +14,7 @@ use crate::{apps, kubectl::Kubectl, platform::Platform, secrets::Store};
 const REPOSITORY: &str = "https://github.com/Adam-Al-Rahman/kubernetes-orchestration.git";
 
 /// The tested version of the modules. A commit cannot be changed afterwards.
-const MODULES: &str = "764db5460c237e18d57a1c8d75fd536525269f22";
+const MODULES: &str = "ccf16d85561b57cba917f1c213cf8e0f6dbc4cb5";
 
 const LIMIT: Duration = Duration::from_secs(1200);
 
@@ -67,7 +67,9 @@ pub fn kustomization(name: &str, module: &str, depends: Value) -> Value {
 /// The services in an earlier manifest.
 pub fn installed(manifest: &Value) -> Vec<String> {
     resources(manifest, "Kustomization")
-        .filter(|name| *name != "base" && !name.starts_with("app-"))
+        .filter(|name| {
+            *name != "base" && !name.starts_with("app-") && !name.starts_with("database-")
+        })
         .map(str::to_owned)
         .collect()
 }
@@ -198,29 +200,37 @@ pub fn waiting(kustomizations: &[Value], manifest: &Value) -> Vec<String> {
     let commit = manifest["spec"]["resources"][0]["spec"]["ref"]["commit"]
         .as_str()
         .unwrap_or_default();
-    let mut waiting: Vec<String> = resources(manifest, "Kustomization")
-        .filter(|name| {
-            !kustomizations
-                .iter()
-                .any(|found| found["metadata"]["name"] == *name)
-        })
-        .map(|name| format!("{name}: not created yet"))
-        .collect();
-    for found in kustomizations {
+    let wanted = manifest["spec"]["resources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["kind"] == "Kustomization");
+    let mut waiting = Vec::new();
+    for wanted in wanted {
+        let name = wanted["metadata"]["name"].as_str().unwrap_or("?");
+        let Some(found) = kustomizations
+            .iter()
+            .find(|found| found["metadata"]["name"] == name)
+        else {
+            waiting.push(format!("{name}: not created yet"));
+            continue;
+        };
         let ready = found["status"]["conditions"]
             .as_array()
             .into_iter()
             .flatten()
             .find(|condition| condition["type"] == "Ready");
-        let newest = found["status"]["lastAppliedRevision"]
-            .as_str()
-            .is_some_and(|revision| revision.ends_with(commit))
-            && found["status"]["observedGeneration"] == found["metadata"]["generation"];
+        // Until Flux has seen a change, it reports that the old settings are ready.
+        let newest = found["spec"]["postBuild"] == wanted["spec"]["postBuild"]
+            && found["status"]["observedGeneration"] == found["metadata"]["generation"]
+            && found["status"]["lastAppliedRevision"]
+                .as_str()
+                .is_some_and(|revision| revision.ends_with(commit));
         if !newest || ready.is_none_or(|ready| ready["status"] != "True") {
             waiting.push(format!(
-                "{}: {}",
-                found["metadata"]["name"].as_str().unwrap_or("?"),
+                "{name}: {}",
                 ready
+                    .filter(|ready| ready["status"] != "True")
                     .and_then(|ready| ready["message"].as_str())
                     .unwrap_or("not started yet")
             ));
@@ -438,5 +448,8 @@ mod tests {
         );
         assert_eq!(waiting(&[base("old", "True")], &manifest).len(), 1);
         assert_eq!(waiting(&[], &manifest), ["base: not created yet"]);
+        let mut old = base(commit, "True");
+        old["spec"]["postBuild"]["substitute"]["SETTINGS"] = "old".into();
+        assert_eq!(waiting(&[old], &manifest), ["base: not started yet"]);
     }
 }

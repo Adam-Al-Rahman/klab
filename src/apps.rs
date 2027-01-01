@@ -11,7 +11,7 @@ use crate::{
     kubectl::Kubectl,
     platform::Platform,
     secrets::Store,
-    services::{namespace, secret},
+    services::{kustomization, namespace, secret},
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -97,9 +97,20 @@ impl App {
             || !name.starts_with(|first: char| first.is_ascii_lowercase())
             || name.contains('.')
             || !crate::provision::is_rfc1123_hostname(name)
-            || ["postgres", "platform", "template0", "template1"].contains(&name)
+            || [
+                "postgres",
+                "platform",
+                "template0",
+                "template1",
+                "true",
+                "false",
+                "yes",
+                "off",
+                "null",
+            ]
+            .contains(&name)
         {
-            bail!("apps.{name}: a name has 3 to 30 lowercase letters, digits and hyphens, and starts with a letter. `postgres` and `platform` are taken");
+            bail!("apps.{name}: a name has 3 to 30 lowercase letters, digits and hyphens, and starts with a letter. `postgres`, `platform` and words like `true` are taken");
         }
         let last = self.image.rsplit('/').next().unwrap_or_default();
         let fixed = self.image.contains("@sha256:")
@@ -178,18 +189,28 @@ pub fn manifests(platform: &Platform, store: &mut Store) -> Result<Vec<Value>> {
         // key, which stays on this computer, nobody can test a guess.
         let secrets = json!([connections(name, app, store)?, store.app_secrets(name)]).to_string();
         let fingerprint = store.fingerprint(&secrets)?;
-        objects.push(json!({
-            "apiVersion": "fluxcd.controlplane.io/v1",
-            "kind": "ResourceSetInputProvider",
-            "metadata": {"name": full, "namespace": "flux-system"},
-            "spec": {"type": "Static", "defaultValues": app.inputs(name, &fingerprint)},
-        }));
-        let depends: Vec<Value> = std::iter::once("base")
+        let mut depends: Vec<Value> = std::iter::once("base")
             .chain(platform.services.enabled())
             .map(|name| json!({"name": name}))
             .collect();
-        let mut module = crate::services::kustomization(&full, "app", json!(depends));
-        module["spec"]["postBuild"] = json!({"substitute": {"NAME": name}});
+        if app.uses.contains(&Use::Postgres) {
+            let database = format!("database-{name}");
+            let mut module = kustomization(&database, "database", json!([{"name": "postgres"}]));
+            module["spec"]["postBuild"] = json!({"substitute": {"NAME": name}});
+            // Ready when PostgreSQL has them, not when they have been asked for.
+            module["spec"]["healthCheckExprs"] = json!([{
+                "apiVersion": "postgresql.cnpg.io/v1",
+                "current": "has(status.applied) && status.applied",
+            }]);
+            objects.push(module);
+            depends.push(json!({"name": database}));
+        }
+        let mut module = kustomization(&full, "app", json!(depends));
+        // Flux would read << as the start of a template.
+        let settings = json!([app.inputs(name, &fingerprint)])
+            .to_string()
+            .replace('<', "\\u003c");
+        module["spec"]["postBuild"] = json!({"substitute": {"NAME": name, "SETTINGS": settings}});
         objects.push(module);
     }
     Ok(objects)
@@ -347,6 +368,23 @@ mod tests {
         }
         platform("{shop: {image: 'host:5000/b:1.2', port: 3000, uses: [postgres, valkey]}}")
             .unwrap();
+    }
+
+    #[test]
+    fn settings_arrive_unchanged() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(folder.path()).unwrap();
+        let value = r#"a << b >> "q" $5 ${X}"#;
+        let mut platform = platform("{shop: {image: 'b:1', port: 3000}}").unwrap();
+        let shop = platform.apps.get_mut("shop").unwrap();
+        shop.env.insert("TEXT".into(), value.into());
+        let objects = manifests(&platform, &mut store).unwrap();
+        let settings = objects[0]["spec"]["postBuild"]["substitute"]["SETTINGS"]
+            .as_str()
+            .unwrap();
+        assert!(!settings.contains("<<"));
+        let read: Value = serde_json::from_str(settings).unwrap();
+        assert_eq!(read[0]["env"]["TEXT"], value);
     }
 
     #[test]

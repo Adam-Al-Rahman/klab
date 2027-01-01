@@ -98,7 +98,10 @@ printf 'very-secret-%s' 1 | "$KLAB" secrets set shop STRIPE_KEY
 "$KLAB" plan | tee plan
 grep -q 'app-shop.*secrets' plan
 timed "$KLAB" up --yes | tee up
-[ "$(k -n app-shop exec deploy/app -- printenv STRIPE_KEY)" = very-secret-1 ]
+# `up` ends when the new version runs, not when Kubernetes has been told about it.
+k -n app-shop rollout status deploy/app --timeout=1s
+newest=$(k -n app-shop get pods -l app.kubernetes.io/name=app --sort-by=.metadata.creationTimestamp -o name | tail -n 1)
+[ "$(k -n app-shop exec "$newest" -- printenv STRIPE_KEY)" = very-secret-1 ]
 refuse grep -rF very-secret plan up .klab klab.yaml
 "$KLAB" plan | grep 'Nothing to change'
 
@@ -116,11 +119,14 @@ kill "$work" 2>/dev/null || true
 
 # When the machine is full, klab says so.
 sed -i 's/scale: {min: 1, max: 3}/scale: {min: 2, max: 2}\n    memory: 30Gi/' klab.yaml
-k -n app-shop delete hpa app --ignore-not-found >/dev/null
 timeout 60 "$KLAB" up --yes || true
 "$KLAB" status | tee status
 grep -q 'no machine has room' status
+# A correction does not wait until the mistake times out.
 sed -i '/memory: 30Gi/d' klab.yaml
+start=$SECONDS
+"$KLAB" up --yes
+[ $((SECONDS - start)) -lt 240 ]
 
 # Removing an application keeps its database and its files.
 sed -i '/^  blog:/,$d' klab.yaml

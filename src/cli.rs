@@ -118,7 +118,7 @@ pub struct LogsArgs {
     /// An application of klab.yaml.
     pub app: String,
     /// Keep showing new lines.
-    #[arg(short, long)]
+    #[arg(long)]
     pub follow: bool,
 }
 
@@ -354,6 +354,11 @@ mod tests {
             panic!("expected node add command");
         };
         args
+    }
+
+    #[test]
+    fn options_do_not_collide() {
+        <Cli as clap::CommandFactory>::command().debug_assert();
     }
 
     #[test]
