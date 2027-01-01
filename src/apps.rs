@@ -110,7 +110,7 @@ impl App {
             ]
             .contains(&name)
         {
-            bail!("apps.{name}: a name has 3 to 30 lowercase letters, digits and hyphens, and starts with a letter. `postgres`, `platform` and words like `true` are taken");
+            bail!("apps.{name}: a name has 3 to 30 lowercase letters, digits and hyphens, and starts with a letter. `postgres`, `platform`, `infisical` and words like `true` are taken");
         }
         let last = self.image.rsplit('/').next().unwrap_or_default();
         let fixed = self.image.contains("@sha256:")
@@ -194,16 +194,8 @@ pub fn manifests(platform: &Platform, store: &mut Store) -> Result<Vec<Value>> {
             .map(|name| json!({"name": name}))
             .collect();
         if app.uses.contains(&Use::Postgres) {
-            let database = format!("database-{name}");
-            let mut module = kustomization(&database, "database", json!([{"name": "postgres"}]));
-            module["spec"]["postBuild"] = json!({"substitute": {"NAME": name}});
-            // Ready when PostgreSQL has them, not when they have been asked for.
-            module["spec"]["healthCheckExprs"] = json!([{
-                "apiVersion": "postgresql.cnpg.io/v1",
-                "current": "has(status.applied) && status.applied",
-            }]);
-            objects.push(module);
-            depends.push(json!({"name": database}));
+            objects.push(database(name));
+            depends.push(json!({"name": format!("database-{name}")}));
         }
         let mut module = kustomization(&full, "app", json!(depends));
         // Flux would read << as the start of a template.
@@ -214,6 +206,35 @@ pub fn manifests(platform: &Platform, store: &mut Store) -> Result<Vec<Value>> {
         objects.push(module);
     }
     Ok(objects)
+}
+
+/// The module that makes the database of one application or service.
+pub fn database(name: &str) -> Value {
+    let mut module = kustomization(
+        &format!("database-{name}"),
+        "database",
+        json!([{"name": "postgres"}]),
+    );
+    module["spec"]["postBuild"] = json!({"substitute": {"NAME": name}});
+    // Ready when PostgreSQL has it, not when it has been asked for.
+    module["spec"]["healthCheckExprs"] = json!([{
+        "apiVersion": "postgresql.cnpg.io/v1",
+        "current": "has(status.applied) && status.applied",
+    }]);
+    module
+}
+
+/// The user of a database, for PostgreSQL itself.
+pub fn database_login(name: &str, password: &str) -> Value {
+    let mut login = secret(
+        "postgres",
+        &format!("app-{name}"),
+        json!({"username": name, "password": password}),
+    );
+    login["type"] = "kubernetes.io/basic-auth".into();
+    // The operator changes the password in the database too.
+    login["metadata"]["labels"] = json!({"cnpg.io/reload": "true"});
+    login
 }
 
 /// The environment variables with which an application finds its services.
@@ -268,15 +289,7 @@ pub fn credentials(name: &str, app: &App, store: &mut Store) -> Result<Vec<Value
             Use::Postgres => {
                 let (certificate, _) = store.authority("postgres-ca", "PostgreSQL")?;
                 objects.push(secret(&full, "postgres-ca", json!({"ca.crt": certificate})));
-                let mut login = secret(
-                    "postgres",
-                    &full,
-                    json!({"username": name, "password": password}),
-                );
-                login["type"] = "kubernetes.io/basic-auth".into();
-                // The operator changes the password in the database too.
-                login["metadata"]["labels"] = json!({"cnpg.io/reload": "true"});
-                objects.push(login);
+                objects.push(database_login(name, &password));
             }
             Use::Valkey => {
                 objects.push(secret(

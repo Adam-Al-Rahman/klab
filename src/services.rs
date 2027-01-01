@@ -14,7 +14,7 @@ use crate::{apps, kubectl::Kubectl, platform::Platform, secrets::Store};
 const REPOSITORY: &str = "https://github.com/Adam-Al-Rahman/kubernetes-orchestration.git";
 
 /// The tested version of the modules. A commit cannot be changed afterwards.
-const MODULES: &str = "ccf16d85561b57cba917f1c213cf8e0f6dbc4cb5";
+const MODULES: &str = "277104721c99b8b620ccf2576d83540564802b72";
 
 const LIMIT: Duration = Duration::from_secs(1200);
 
@@ -31,7 +31,12 @@ pub fn manifest(platform: &Platform, store: &mut Store) -> Result<Value> {
         kustomization("base", "base", json!([])),
     ];
     for name in platform.services.enabled() {
-        resources.push(kustomization(name, name, json!([{"name": "base"}])));
+        let mut depends = json!([{"name": "base"}]);
+        if name == "infisical" {
+            resources.push(apps::database(name));
+            depends = json!([{"name": "base"}, {"name": "database-infisical"}]);
+        }
+        resources.push(kustomization(name, name, depends));
     }
     resources.extend(apps::manifests(platform, store)?);
     Ok(json!({
@@ -102,6 +107,29 @@ fn credentials(platform: &Platform, store: &mut Store) -> Result<Vec<Value>> {
                     "RUSTFS_SECRET_KEY": store.password("rustfs-admin")?,
                 }),
             )],
+            "forgejo" => vec![("forgejo-admin", administrator(service, store)?)],
+            "monitoring" => vec![("grafana-admin", administrator(service, store)?)],
+            "infisical" => {
+                let database = store.password("infisical-postgres")?;
+                let valkey = store.password("infisical-valkey")?;
+                let (certificate, _) = store.authority("postgres-ca", "PostgreSQL")?;
+                objects.push(namespace("postgres"));
+                objects.push(apps::database_login(service, &database));
+                vec![
+                    (
+                        "infisical-secrets",
+                        json!({
+                            // Infisical wants exactly 16 bytes here.
+                            "ENCRYPTION_KEY": &store.password("infisical-encryption")?[..32],
+                            "AUTH_SECRET": store.password("infisical-login")?,
+                            "DB_CONNECTION_URI": format!("postgresql://infisical:{database}@postgres-rw.postgres.svc.cluster.local:5432/infisical?sslmode=verify-full"),
+                            "REDIS_URL": format!("redis://:{valkey}@valkey.infisical.svc.cluster.local:6379"),
+                        }),
+                    ),
+                    ("infisical-valkey", json!({"VALKEY_PASSWORD": valkey})),
+                    ("postgres-ca", json!({"ca.crt": certificate})),
+                ]
+            }
             _ => vec![],
         };
         objects.push(namespace(service));
@@ -113,6 +141,13 @@ fn credentials(platform: &Platform, store: &mut Store) -> Result<Vec<Value>> {
         objects.extend(apps::credentials(name, app, store)?);
     }
     Ok(objects)
+}
+
+fn administrator(service: &str, store: &mut Store) -> Result<Value> {
+    Ok(json!({
+        "username": "platform-admin",
+        "password": store.password(&format!("{service}-admin"))?,
+    }))
 }
 
 pub fn namespace(name: &str) -> Value {
@@ -317,22 +352,60 @@ fn cores(text: &str) -> Option<f64> {
     Some(number.parse::<f64>().ok()? / divisor)
 }
 
+fn open(
+    kubectl: &Kubectl,
+    namespace: &str,
+    service: &str,
+    ports: &[&str],
+    message: &str,
+) -> Result<()> {
+    println!("{message}\n\nOnly this computer can open it. Ctrl-C closes it.");
+    let mut arguments = vec![
+        "-n",
+        namespace,
+        "port-forward",
+        "--address=127.0.0.1",
+        service,
+    ];
+    arguments.extend(ports);
+    kubectl.show(&arguments)?;
+    Ok(())
+}
+
+/// What is wrong now, and what to do about it, according to the monitoring.
+pub fn alerts(kubectl: &Kubectl) -> Result<Vec<String>> {
+    let answer = kubectl.read(&[
+        "-n",
+        "monitoring",
+        "exec",
+        "deployment/alertmanager",
+        "--",
+        "amtool",
+        "alert",
+        "query",
+        "--output=json",
+        "--alertmanager.url=http://localhost:9093",
+    ])?;
+    let alerts: Vec<Value> = serde_json::from_str(&answer).context("reading the alerts")?;
+    Ok(alerts
+        .iter()
+        .map(|alert| {
+            let text = |key: &str| alert["annotations"][key].as_str().unwrap_or("?");
+            format!("{}. {}", text("summary"), text("action"))
+        })
+        .collect())
+}
+
 /// Open a service for the person at this computer, and for nobody else.
 pub fn login(kubectl: &Kubectl, platform: &Platform, store: &mut Store, name: &str) -> Result<()> {
     if let Some(app) = platform.apps.get(name) {
-        println!(
-            "http://localhost:{}\n\nOnly this computer can open it. Ctrl-C closes it.",
-            app.port
-        );
-        kubectl.show(&[
-            "-n",
+        return open(
+            kubectl,
             &format!("app-{name}"),
-            "port-forward",
-            "--address=127.0.0.1",
             "service/app",
-            &format!("{}:80", app.port),
-        ])?;
-        return Ok(());
+            &[&format!("{}:80", app.port)],
+            &format!("http://localhost:{}", app.port),
+        );
     }
     if !platform.services.enabled().any(|service| service == name) {
         let mut on: Vec<&str> = platform.services.enabled().collect();
@@ -357,22 +430,44 @@ pub fn login(kubectl: &Kubectl, platform: &Platform, store: &mut Store, name: &s
                 "-n", "postgres", "exec", "-it", &primary, "-c", "postgres", "--", "psql",
             ])?;
         }
-        "rustfs" => {
-            println!(
-                "Website:  http://localhost:9001/rustfs/console/\nS3:       http://localhost:9000\nUser:     admin\nPassword: {}\n\nOnly this computer can open it. Ctrl-C closes it.",
+        "rustfs" => open(
+            kubectl,
+            "rustfs",
+            "service/rustfs-svc",
+            &["9000", "9001"],
+            &format!(
+                "Website:  http://localhost:9001/rustfs/console/\nS3:       http://localhost:9000\nUser:     admin\nPassword: {}",
                 store.password("rustfs-admin")?
-            );
-            kubectl.show(&[
-                "-n",
-                "rustfs",
-                "port-forward",
-                "--address=127.0.0.1",
-                "service/rustfs-svc",
-                "9000",
-                "9001",
-            ])?;
-        }
-        other => return Err(anyhow::anyhow!("{other} has no login")).context("klab login"),
+            ),
+        )?,
+        "forgejo" => open(
+            kubectl,
+            "forgejo",
+            "service/forgejo-http",
+            &["3000"],
+            &format!(
+                "Website:  http://localhost:3000\nUser:     platform-admin\nPassword: {}",
+                store.password("forgejo-admin")?
+            ),
+        )?,
+        "monitoring" => open(
+            kubectl,
+            "monitoring",
+            "service/grafana",
+            &["3001:3000"],
+            &format!(
+                "Website:  http://localhost:3001\nUser:     platform-admin\nPassword: {}",
+                store.password("monitoring-admin")?
+            ),
+        )?,
+        "infisical" => open(
+            kubectl,
+            "infisical",
+            "service/infisical-infisical-standalone-infisical",
+            &["8080"],
+            "Website:  http://localhost:8080\n\nThe first time, it asks you to make the administrator account.",
+        )?,
+        other => bail!("{other} has no login"),
     }
     Ok(())
 }

@@ -42,6 +42,9 @@ nodes:
 services:
   postgres: on # databases
   rustfs: on # S3 storage for files
+  forgejo: off # Git, issues and packages
+  monitoring: off # measurements, alerts and dashboards
+  infisical: off # a place for the secrets of a team
 ";
 
 /// Where klab keeps what it makes from a `klab.yaml`.
@@ -327,14 +330,18 @@ pub fn status(file: &Path) -> Result<()> {
     } else {
         println!("\nNot ready:\n  {}", waiting.join("\n  "));
     }
-    if Platform::load(file)?
-        .services
-        .enabled()
-        .any(|name| name == "postgres")
-    {
+    let on: Vec<&str> = Platform::load(file)?.services.enabled().collect();
+    if on.contains(&"postgres") {
         match services::database_load(&kubectl) {
             Ok(load) => println!("{load}"),
             Err(error) => println!("PostgreSQL: unknown ({error:#})"),
+        }
+    }
+    if on.contains(&"monitoring") {
+        match services::alerts(&kubectl) {
+            Ok(alerts) if alerts.is_empty() => println!("No alerts."),
+            Ok(alerts) => println!("\nAlerts:\n  {}", alerts.join("\n  ")),
+            Err(error) => println!("Alerts: unknown ({error:#})"),
         }
     }
     Ok(())

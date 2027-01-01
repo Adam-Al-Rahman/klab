@@ -36,14 +36,23 @@ pub struct Platform {
 pub struct Services {
     postgres: Switch,
     rustfs: Switch,
+    forgejo: Switch,
+    monitoring: Switch,
+    infisical: Switch,
 }
 
 impl Services {
     pub fn enabled(&self) -> impl Iterator<Item = &'static str> {
-        [("postgres", self.postgres), ("rustfs", self.rustfs)]
-            .into_iter()
-            .filter(|(_, switch)| switch.0)
-            .map(|(name, _)| name)
+        [
+            ("postgres", self.postgres),
+            ("rustfs", self.rustfs),
+            ("forgejo", self.forgejo),
+            ("monitoring", self.monitoring),
+            ("infisical", self.infisical),
+        ]
+        .into_iter()
+        .filter(|(_, switch)| switch.0)
+        .map(|(name, _)| name)
     }
 }
 
@@ -173,6 +182,9 @@ impl Platform {
             bail!("no machine can run containers: add a worker, or use the role controller+worker");
         }
         let on: Vec<&str> = self.services.enabled().collect();
+        if on.contains(&"infisical") && !on.contains(&"postgres") {
+            bail!("infisical keeps its data in postgres, which is off. Turn it on: services: {{postgres: on}}");
+        }
         for (name, app) in &self.apps {
             app.validate(name, &on)?;
         }
@@ -266,6 +278,14 @@ mod tests {
         };
         assert_eq!(on("{postgres: on, rustfs: off}"), ["postgres"]);
         assert_eq!(on("{rustfs: true}"), ["rustfs"]);
+        assert_eq!(
+            on("{postgres: on, infisical: on}"),
+            ["postgres", "infisical"]
+        );
+        assert!(
+            Platform::parse("name: lab\nnodes: [{host: local}]\nservices: {infisical: on}")
+                .is_err()
+        );
         assert!(error(&with("{postgres: maybe}")).contains("on or off"));
         assert!(error(&with("{mysql: on}")).contains("mysql"));
     }

@@ -57,6 +57,9 @@ nodes:
 services:                  # what is not mentioned is off
   postgres: on             # databases, run by CloudNativePG
   rustfs: on               # S3 storage for files
+  forgejo: off             # Git, issues and packages
+  monitoring: off          # measurements, alerts and dashboards
+  infisical: off           # a place for the secrets of a team
 apps:
   shop:
     image: ghcr.io/me/shop:1.4.0
