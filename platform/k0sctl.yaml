@@ -178,6 +178,16 @@ spec:
                     replicated:
                       mayastor:
                         enabled: false
+                  localpv-provisioner:
+                    # Do not send statistics about this cluster to Google Analytics.
+                    analytics:
+                      enabled: false
+                    # It only makes and deletes folders. OpenEBS's own image brings
+                    # Python and OpenSSL with known vulnerabilities.
+                    helperPod:
+                      image:
+                        repository: library/busybox
+                        tag: "1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5"
 
               - name: flux-operator
                 chartname: oci://ghcr.io/controlplaneio-fluxcd/charts/flux-operator

@@ -2,6 +2,11 @@
 
 klab follows [semantic versioning](https://semver.org). While the version is 0.x, a minor release may change commands or defaults.
 
+## Unreleased
+
+- Security: the helper that makes and deletes the folders of databases and applications no longer contains Python and OpenSSL with known vulnerabilities. It is now the official `busybox` image.
+- The storage system OpenEBS no longer sends statistics about your cluster to Google Analytics.
+
 ## 0.3.0 - 2027-01-01
 
 One file, `klab.yaml`, now describes the whole platform: machines, services and applications. The commands that work from your own `k0sctl.yaml` stay.
