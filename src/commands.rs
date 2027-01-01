@@ -5,7 +5,8 @@ use std::{
     io::{ErrorKind, Write},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
 use anyhow::{bail, Context, Result};
@@ -279,15 +280,27 @@ pub fn verify(file: &Path) -> Result<()> {
             .mode();
         Ok(mode & 0o077 == 0)
     };
-    let mut waiting = power::not_ready(&kubectl.items("pods")?, None);
-    if let Some(text) = read_if_exists(&paths.services)? {
-        waiting.extend(services::waiting(
-            &kubectl.items_in("flux-system", "kustomizations.kustomize.toolkit.fluxcd.io")?,
-            &serde_yaml::from_str(&text)?,
-        ));
-    }
-    if !waiting.is_empty() {
-        bail!("not ready:\n  {}", waiting.join("\n  "));
+    let services: Option<serde_json::Value> = read_if_exists(&paths.services)?
+        .map(|text| serde_yaml::from_str(&text))
+        .transpose()?;
+    // Flux looks at everything again each hour and after a restart. A service
+    // is not broken because that happens now.
+    let end = Instant::now() + Duration::from_secs(120);
+    loop {
+        let mut waiting = power::not_ready(&kubectl.items("pods")?, None);
+        if let Some(services) = &services {
+            waiting.extend(services::waiting(
+                &kubectl.items_in("flux-system", "kustomizations.kustomize.toolkit.fluxcd.io")?,
+                services,
+            ));
+        }
+        if waiting.is_empty() {
+            break;
+        }
+        if Instant::now() >= end {
+            bail!("not ready:\n  {}", waiting.join("\n  "));
+        }
+        thread::sleep(Duration::from_secs(3));
     }
     println!("All services are ready.");
     println!("\nSecurity:");
