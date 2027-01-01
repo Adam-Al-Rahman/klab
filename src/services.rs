@@ -12,13 +12,17 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
 use crate::{
-    apps, builds, config::ClusterFile, kubectl::Kubectl, platform::Platform, secrets::Store,
+    apps, builds,
+    config::ClusterFile,
+    kubectl::Kubectl,
+    platform::{Platform, Site},
+    secrets::Store,
 };
 
 const REPOSITORY: &str = "https://github.com/Adam-Al-Rahman/kubernetes-orchestration.git";
 
 /// The tested version of the modules. A commit cannot be changed afterwards.
-const MODULES: &str = "c4266dd654c13e9fcfe555211182634d3727938a";
+const MODULES: &str = "af0d243d8714e9d1b55cec368d1306b6e71c0358";
 
 const LIMIT: Duration = Duration::from_secs(1200);
 
@@ -250,6 +254,16 @@ pub fn apply(
         )?;
     }
     let manifest = manifest(platform, store)?;
+    let postgres = platform.services.enabled().any(|name| name == "postgres");
+    if !postgres {
+        let kinds = "databases.postgresql.cnpg.io,databaseroles.postgresql.cnpg.io";
+        let_go(kubectl, "postgres", kinds)?;
+    }
+    if !platform.builds() {
+        let kinds = "scaledjobs.keda.sh,triggerauthentications.keda.sh";
+        let_go(kubectl, "forgejo-runner", kinds)?;
+    }
+    ask_again_for_certificates(kubectl, platform)?;
     send(kubectl, &manifest)?;
     let look = || -> Result<Vec<String>> {
         let found =
@@ -266,7 +280,6 @@ pub fn apply(
         })?;
         builds::log_in(kubectl, platform)?;
     }
-    let postgres = platform.services.enabled().any(|name| name == "postgres");
     let mut shown = Vec::new();
     wait(end, "the services", || {
         if postgres {
@@ -283,6 +296,30 @@ pub fn apply(
         }
         Ok(waiting)
     })
+}
+
+/// Delete what only its operator can finish deleting, while that one still runs.
+/// Flux removes both at once, and the namespace would never go. No data is lost.
+fn let_go(kubectl: &Kubectl, namespace: &str, kinds: &str) -> Result<()> {
+    let there = kubectl.read(&[
+        "get",
+        "namespace",
+        namespace,
+        "--ignore-not-found",
+        "--output=name",
+    ])?;
+    if there.trim().is_empty() {
+        return Ok(());
+    }
+    let (deleted, answer) = kubectl.send(
+        &["-n", namespace, "delete", kinds, "--all", "--timeout=2m"],
+        "",
+    )?;
+    // The definition of the kind goes last, after all of them.
+    if !deleted && !answer.contains("doesn't have a resource type") {
+        bail!("removing {namespace}: {answer}\nRun `klab up` again");
+    }
+    Ok(())
 }
 
 pub fn send(kubectl: &Kubectl, manifest: &Value) -> Result<()> {
@@ -543,8 +580,49 @@ fn open(
     Ok(())
 }
 
-/// The public domains, and where each has to point.
-pub fn public(kubectl: &Kubectl, platform: &Platform) -> Result<()> {
+/// The gateway asks for a certificate only when it starts, and never again after
+/// a failure, such as a domain that did not point to it yet. So start it again.
+fn ask_again_for_certificates(kubectl: &Kubectl, platform: &Platform) -> Result<()> {
+    if platform.sites().is_empty() {
+        return Ok(());
+    }
+    let (_, log) = kubectl.send(&["-n", "gateway", "logs", "deployment/gateway"], "")?;
+    if log.contains("Unable to obtain ACME certificate") {
+        let (deleted, answer) = kubectl.send(
+            &[
+                "-n",
+                "gateway",
+                "delete",
+                "pods",
+                "--selector=app.kubernetes.io/name=gateway",
+            ],
+            "",
+        )?;
+        if !deleted {
+            bail!("asking for the certificates again: {answer}");
+        }
+    }
+    Ok(())
+}
+
+/// The domains that have no certificate, in the measurements of the gateway.
+fn without_certificate<'a>(sites: &'a [Site], metrics: &str) -> Vec<&'a str> {
+    let names: Vec<&str> = metrics
+        .lines()
+        .filter(|line| line.starts_with("traefik_tls_certs_not_after{"))
+        .filter_map(|line| line.split("sans=\"").nth(1)?.split('"').next())
+        .flat_map(|names| names.split(','))
+        .collect();
+    sites
+        .iter()
+        .map(|site| site.domain.as_str())
+        .filter(|domain| !names.contains(domain))
+        .collect()
+}
+
+/// The public domains, and where each has to point. New certificates get some
+/// time to arrive.
+pub fn public(kubectl: &Kubectl, platform: &Platform, patience: Duration) -> Result<()> {
     let sites = platform.sites();
     if sites.is_empty() {
         return Ok(());
@@ -559,7 +637,7 @@ pub fn public(kubectl: &Kubectl, platform: &Platform) -> Result<()> {
         "jsonpath={.status.loadBalancer.ingress[*].ip}",
     ])?;
     println!("\nPublic, through the machine with the address {address}:");
-    for site in sites {
+    for site in &sites {
         let points_to = (site.domain.as_str(), 443)
             .to_socket_addrs()
             .ok()
@@ -572,7 +650,31 @@ pub fn public(kubectl: &Kubectl, platform: &Platform) -> Result<()> {
             ),
         }
     }
-    Ok(())
+    let end = Instant::now() + patience;
+    loop {
+        let (_, metrics) = kubectl.send(
+            &[
+                "-n",
+                "gateway",
+                "exec",
+                "deployment/gateway",
+                "--",
+                "wget",
+                "-qO-",
+                "http://127.0.0.1:9100/metrics",
+            ],
+            "",
+        )?;
+        let missing = without_certificate(&sites, &metrics);
+        if missing.is_empty() {
+            return Ok(());
+        }
+        if Instant::now() >= end {
+            println!("\nNo certificate yet, so browsers cannot open: {}\nCheck that the domain points to your public address and that port 443 is open there. Then run `klab up` again.", missing.join(", "));
+            return Ok(());
+        }
+        thread::sleep(Duration::from_secs(3));
+    }
 }
 
 /// What is wrong now, and what to do about it, according to the monitoring.
@@ -693,6 +795,21 @@ mod tests {
             "name: lab\nnodes: [{{host: local}}]\nservices: {services}"
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn finds_the_domains_without_a_certificate() {
+        let site = |domain: &str| Site {
+            name: String::new(),
+            namespace: String::new(),
+            domain: domain.into(),
+            url: String::new(),
+            login: String::new(),
+        };
+        let sites = [site("a.example.com"), site("example.com")];
+        let metrics = "# HELP traefik_tls_certs_not_after x\ntraefik_tls_certs_not_after{cn=\"\",sans=\"a.example.com,b.example.com\",serial=\"1\"} 1.8e+09\n";
+        assert_eq!(without_certificate(&sites, metrics), ["example.com"]);
+        assert_eq!(without_certificate(&sites, "").len(), 2);
     }
 
     #[test]

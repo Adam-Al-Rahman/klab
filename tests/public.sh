@@ -32,7 +32,14 @@ cat >> klab.yaml <<YAML
 certificates: {email: test@example.com, server: "https://$address:14000/dir", ca: ca.crt}
 YAML
 allow_authority
+# The domains do not point here yet. klab says so, and asks again next time.
+points_to() { curl -fsS -d "{\"ip\": \"$1\"}" http://127.0.0.1:8055/set-default-ipv4; }
+points_to 192.0.2.1
+"$KLAB" up --yes | tee up
+grep -q 'No certificate yet.*git.example.com, shop.example.com' up
+points_to "$address"
 timed "$KLAB" up --yes | tee up
+refuse grep 'No certificate' up
 grep -q "https://shop.example.com" up
 grep -q "$address" up
 

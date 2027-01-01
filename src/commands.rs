@@ -462,7 +462,7 @@ pub fn status(file: &Path) -> Result<()> {
             Err(error) => println!("Alerts: unknown ({error:#})"),
         }
     }
-    services::public(&kubectl, &platform)
+    services::public(&kubectl, &platform, Duration::ZERO)
 }
 
 pub fn verify(file: &Path) -> Result<()> {
@@ -834,7 +834,7 @@ impl Change {
             "\n{} is ready. Test it any time with: klab verify",
             cluster.name
         );
-        services::public(&kubectl, &self.platform)
+        services::public(&kubectl, &self.platform, Duration::from_secs(60))
     }
 }
 
