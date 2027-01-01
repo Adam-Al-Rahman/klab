@@ -16,7 +16,7 @@ use crate::{apps, kubectl::Kubectl, platform::Platform, secrets::Store};
 const REPOSITORY: &str = "https://github.com/Adam-Al-Rahman/kubernetes-orchestration.git";
 
 /// The tested version of the modules. A commit cannot be changed afterwards.
-const MODULES: &str = "ff795f417f0123a6f6afcbefd44fb439e1ba77cd";
+const MODULES: &str = "5992ebf1c06acaffe5089a8a2cc035f4516e98a3";
 
 const LIMIT: Duration = Duration::from_secs(1200);
 
