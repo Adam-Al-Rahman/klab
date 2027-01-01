@@ -17,16 +17,16 @@ apps:
     uses: [postgres, valkey]
 YAML
 cp klab.yaml new.yaml
-# The commit before the one in this klab, and the Kubernetes before its own.
+# The commit before the one in this klab, and an older Kubernetes. 1.36.7 refuses the services.
 commit=$(sed -n 's/^const MODULES: &str = "\(.*\)";/\1/p' "$(dirname "$KLAB")/../../src/services.rs")
 git clone -q --filter=blob:none --no-checkout https://github.com/Adam-Al-Rahman/kubernetes-orchestration.git modules
 older=$(git -C modules rev-parse "$commit^")
 cat >> klab.yaml <<YAML
-overrides: {kubernetes: v1.36.7+k0s.0, modules: $older}
+overrides: {kubernetes: v1.36.6+k0s.0, modules: $older}
 YAML
 "$KLAB" up --yes
 version() { k get nodes -o 'jsonpath={.items[0].status.nodeInfo.kubeletVersion}'; }
-[ "$(version)" = v1.36.7+k0s ]
+[ "$(version)" = v1.36.6+k0s ]
 sql() { k -n postgres exec -i postgres-1 -c postgres -- psql -v ON_ERROR_STOP=1 -At "$@"; }
 sql shop -c 'create table kept as select 42 as a'
 k create configmap kept --from-literal=a=b
@@ -37,7 +37,7 @@ refuse "$KLAB" up --yes
 k -n app-shop scale deploy/app --replicas=0
 k -n app-shop run broken --image=docker.io/library/python:0 --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":1000,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"broken","image":"docker.io/library/python:0","securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}'
 refuse "$KLAB" upgrade --yes
-[ "$(version)" = v1.36.7+k0s ]
+[ "$(version)" = v1.36.6+k0s ]
 [ ! -e .klab/before-upgrade ]
 k -n app-shop delete pod broken
 k -n app-shop scale deploy/app --replicas=1
@@ -61,7 +61,7 @@ grep -q etcd state
 [ "$(sudo stat -c %a /var/lib/klab/before-upgrade)" = 700 ]
 
 # The way back is refused.
-echo 'overrides: {kubernetes: v1.36.7+k0s.0}' >> klab.yaml
+echo 'overrides: {kubernetes: v1.36.6+k0s.0}' >> klab.yaml
 refuse "$KLAB" upgrade --yes
 [ "$(version)" = v1.36.8+k0s ]
 echo "Passed: upgrade on $(uname -m)"
