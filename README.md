@@ -78,6 +78,7 @@ overrides:                 # only for urgent fixes
 | `klab login SERVICE` | Opens a service as its administrator: a database prompt, or a website that only your computer can open |
 | `klab app list`, `klab logs APP` | Shows the applications, and what one of them writes |
 | `klab secrets set APP NAME` | Gives an application a secret, such as the key of a payment service. klab asks for the value |
+| `klab upgrade` | Moves to the versions of this klab, step by step, and stops at the first problem |
 | `klab stop`, `klab start` | Stops everything, databases last, and starts it again. Data is kept |
 | `klab node add HOST --role worker` | Writes the machine into `klab.yaml` and adds it to the cluster |
 | `klab node remove NODE` | Moves the containers away, then removes the machine from both |
@@ -126,6 +127,8 @@ certificates: {email: you@example.com}
 ```
 
 `klab up` then opens the ports 80 and 443 on one machine, gets certificates from Let's Encrypt and renews them. Two steps are yours: point the domain at that machine (`klab up` shows its address), and let both ports through at your provider or router. All visitors enter through that one machine: while it is off, the websites are too.
+
+**Upgrades:** each klab release brings tested versions of everything. Install it, look at `klab plan`, and run `klab upgrade`. It checks the platform, keeps a copy of the cluster's state (on the controller, in `/var/lib/klab/before-upgrade`) and of all databases (in `.klab/before-upgrade`), replaces one machine after the other, and checks again. It stops at the first problem; running it again continues. With one machine, applications pause while Kubernetes and the database restart.
 
 **Several machines:** give each a `role` in `klab.yaml`, or use `klab node add`. Traffic between them is then encrypted. With two machines for containers, PostgreSQL keeps a second copy on the other machine, which takes over when the first one fails, and applications move by themselves. Files in RustFS and the cache of an application live on one machine: when it fails, they wait until it is back.
 

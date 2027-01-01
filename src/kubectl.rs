@@ -37,6 +37,28 @@ impl Kubectl {
         Ok(status.success())
     }
 
+    /// Run with the output going into a new file that only its owner can read.
+    pub fn write(&self, args: &[&str], path: &Path) -> Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .with_context(|| format!("creating {}", path.display()))?;
+        let status = self
+            .command(args)
+            .stdout(file)
+            .status()
+            .context("starting kubectl")?;
+        if !status.success() {
+            // Half a copy is worse than none.
+            let _ = std::fs::remove_file(path);
+            bail!("kubectl failed: {status}");
+        }
+        Ok(())
+    }
+
     pub fn read(&self, args: &[&str]) -> Result<String> {
         let output = self.command(args).output().context("starting kubectl")?;
         if !output.status.success() {

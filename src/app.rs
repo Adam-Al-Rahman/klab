@@ -42,6 +42,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Commands::Start => crate::commands::start(&cli.file)?,
         Commands::Stop(args) => crate::commands::stop(&cli.file, &args)?,
         Commands::Login(args) => crate::commands::login(&cli.file, &args)?,
+        Commands::Upgrade(args) => crate::commands::upgrade(&cli.file, &args)?,
         Commands::App {
             command: AppCommands::List,
         } => crate::commands::list_apps(&cli.file)?,

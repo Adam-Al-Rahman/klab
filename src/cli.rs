@@ -44,6 +44,8 @@ pub enum Commands {
     Start,
     /// Stop the platform, databases last. All data is kept.
     Stop(StopArgs),
+    /// Move the platform to the versions of this klab, step by step.
+    Upgrade(UpgradeArgs),
     /// The applications of klab.yaml.
     App {
         #[command(subcommand)]
@@ -103,6 +105,13 @@ pub struct UpArgs {
 #[derive(Debug, Clone, Args)]
 pub struct StopArgs {
     /// Do not ask, also when this stops several machines.
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct UpgradeArgs {
+    /// Do not ask.
     #[arg(long)]
     pub yes: bool,
 }

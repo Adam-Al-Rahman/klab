@@ -3,6 +3,7 @@
 
 use std::{
     net::ToSocketAddrs,
+    path::Path,
     thread,
     time::{Duration, Instant},
 };
@@ -329,6 +330,34 @@ fn wait(end: Instant, what: &str, mut look: impl FnMut() -> Result<Vec<String>>)
         }
         thread::sleep(Duration::from_secs(3));
     }
+}
+
+/// Write all databases, with their users, into one compressed file.
+pub fn dump_databases(kubectl: &Kubectl, file: &Path) -> Result<()> {
+    let primary = kubectl.read(&[
+        "-n",
+        "postgres",
+        "get",
+        "clusters.postgresql.cnpg.io",
+        "postgres",
+        "-o",
+        "jsonpath={.status.currentPrimary}",
+    ])?;
+    kubectl.write(
+        &[
+            "-n",
+            "postgres",
+            "exec",
+            &primary,
+            "-c",
+            "postgres",
+            "--",
+            "bash",
+            "-c",
+            "set -o pipefail; pg_dumpall | gzip",
+        ],
+        file,
+    )
 }
 
 /// How busy PostgreSQL is, and what to do when it holds everything else back.

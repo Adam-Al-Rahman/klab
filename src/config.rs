@@ -44,7 +44,22 @@ impl ClusterFile {
         Self::parse(&text).with_context(|| format!("parsing {}", path.display()))
     }
 
+    /// A cluster that exists may have older versions than this klab installs.
+    pub fn load_existing(path: &Path) -> Result<Self> {
+        let text =
+            fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        Self::parse_existing(&text).with_context(|| format!("validating {}", path.display()))
+    }
+
     pub fn parse(text: &str) -> Result<Self> {
+        Self::read(text, true)
+    }
+
+    pub fn parse_existing(text: &str) -> Result<Self> {
+        Self::read(text, false)
+    }
+
+    fn read(text: &str, exact_versions: bool) -> Result<Self> {
         let raw: Value = serde_yaml::from_str(text).context("parsing YAML")?;
         if raw.get("apiVersion").and_then(Value::as_str) != Some("k0sctl.k0sproject.io/v1beta1") {
             bail!("expected apiVersion k0sctl.k0sproject.io/v1beta1");
@@ -72,7 +87,7 @@ impl ClusterFile {
         // lists Kubernetes 1.33–1.36 as e2e-tested/guaranteed; do not silently
         // accept a newer Kubernetes minor just because Helm's chart metadata
         // only contains a minimum kubeVersion.
-        if kubernetes_minor_version != "v1.36" {
+        if exact_versions && kubernetes_minor_version != "v1.36" {
             bail!(
                 "klab v{} validates Cilium 1.20.6 with Kubernetes 1.36 only; use a k0s 1.36.x release until a stable Cilium chart supports a newer minor (configured {kubernetes_version:?})",
                 env!("CARGO_PKG_VERSION")
@@ -160,7 +175,7 @@ impl ClusterFile {
             .get("version")
             .and_then(Value::as_str)
             .context("Cilium Helm chart version is required")?;
-        if cilium_version != "1.20.6" {
+        if exact_versions && cilium_version != "1.20.6" {
             bail!("klab v{} validates Cilium chart 1.20.6 only; configured chart version is {cilium_version:?}", env!("CARGO_PKG_VERSION"));
         }
         let values_text = cilium_chart
@@ -1549,6 +1564,8 @@ spec:
     #[test]
     fn requires_the_validated_cilium_chart_version_even_without_gateway_api() {
         let invalid = VALID.replace("version: \"1.20.6\"", "version: \"1.20.5\"");
+        // Otherwise a newer klab could not upgrade it.
+        assert!(ClusterFile::parse_existing(&invalid).is_ok());
         let error = ClusterFile::parse(&invalid).unwrap_err();
         assert!(error
             .to_string()

@@ -591,7 +591,7 @@ fn apply_arguments(config: &Path) -> Vec<std::ffi::OsString> {
 /// Verify the cluster. When `new_node` is given, its smoke pods are pinned to
 /// it, so that success proves the new node itself can do its job.
 pub(crate) fn verify_cluster_after_apply(config: &Path, new_node: Option<&NewHost>) -> Result<()> {
-    let cluster = ClusterFile::load(config)?;
+    let cluster = ClusterFile::load_existing(config)?;
     let kubeconfig = export_kubeconfig(config, &cluster)?;
     let kubectl = tooling::ensure_kubectl(&cluster.kubernetes_version)?;
 

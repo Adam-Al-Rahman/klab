@@ -15,7 +15,7 @@ use crate::{
     apps,
     cli::{
         GpuMode, InitArgs, LoginArgs, LogsArgs, NodeAddArgs, NodeRemoveArgs, NodeRole, PlanArgs,
-        SecretsSetArgs, StopArgs, UpArgs,
+        SecretsSetArgs, StopArgs, UpArgs, UpgradeArgs,
     },
     config::{
         append_list_item, atomic_write_with_backup, remove_list_item, yaml_quote, ClusterFile,
@@ -112,10 +112,123 @@ pub fn plan(file: &Path, args: &PlanArgs) -> Result<()> {
 pub fn up(file: &Path, args: &UpArgs) -> Result<()> {
     let change = Change::prepare(file, Platform::load(file)?)?;
     change.show()?;
+    if !change.newer()?.is_empty() {
+        bail!("this klab brings other versions than the platform has. First run: klab upgrade");
+    }
     change.check_removals(&args.remove)?;
     change.confirm(args.yes)?;
     change.apply()
 }
+
+/// Like `up`, for other versions: check, keep a copy, change, check again.
+pub fn upgrade(file: &Path, args: &UpgradeArgs) -> Result<()> {
+    let change = Change::prepare(file, Platform::load(file)?)?;
+    let versions = change.newer()?;
+    // One that stopped halfway has the new versions in its files already.
+    let needed = !versions.is_empty() || change.unfinished;
+    let Some(current) = change.current.as_ref().filter(|_| needed) else {
+        println!(
+            "The platform has the versions of this klab, {}. For newer ones, install a newer klab first.",
+            env!("CARGO_PKG_VERSION")
+        );
+        return Ok(());
+    };
+    check_versions(
+        &current.kubernetes_version,
+        &ClusterFile::parse(&change.new)?.kubernetes_version,
+    )?;
+    change.check_removals(&[])?;
+    if change.unfinished {
+        println!("Continuing what was not finished.");
+    } else {
+        println!("New versions:\n  {}", versions.join("\n  "));
+        println!("\nFirst, a check of the platform as it is...");
+        verify(file).context(
+            "nothing was changed: an upgrade starts from a platform that works. Solve this first",
+        )?;
+    }
+    change.confirm(args.yes)?;
+    if !change.unfinished {
+        let copy = keep_copy(&change.paths, current, &change.platform)
+            .context("nothing was changed: the copy for emergencies failed")?;
+        println!("{copy}");
+    }
+    change
+        .apply()
+        .and_then(|()| verify(file))
+        .context("the upgrade stopped here. Solve this, then continue with: klab upgrade")?;
+    println!("\nThe upgrade is complete.");
+    Ok(())
+}
+
+/// Kubernetes supports one minor version at a time, and never the way back.
+fn check_versions(old: &str, new: &str) -> Result<()> {
+    let parts = |version: &str| -> Result<Vec<u32>> {
+        version
+            .trim_start_matches('v')
+            .split(['.', '+', '-'])
+            .take(3)
+            .map(|part| {
+                part.parse()
+                    .with_context(|| format!("reading the version {version}"))
+            })
+            .collect()
+    };
+    let (from, to) = (parts(old)?, parts(new)?);
+    if to < from {
+        bail!("Kubernetes cannot go back from {old} to {new}. Use a newer klab, or remove overrides.kubernetes");
+    }
+    if to[0] != from[0] || to[1] > from[1] + 1 {
+        bail!(
+            "Kubernetes cannot jump from {old} to {new}. Upgrade with each klab release in between"
+        );
+    }
+    Ok(())
+}
+
+/// The state of the cluster on its controller, and the databases here.
+fn keep_copy(paths: &Paths, cluster: &ClusterFile, platform: &Platform) -> Result<String> {
+    println!("\nKeeping a copy for emergencies...");
+    let controller = targets(cluster)?
+        .into_iter()
+        .zip(&cluster.hosts)
+        .find(|(_, host)| host.role != "worker")
+        .context("no controller")?
+        .0;
+    let place = run_remote_script(&controller, KEEP_STATE, true)?;
+    let mut text = format!("  cluster:   {} on {}", place.trim(), controller.name());
+    if platform.services.enabled().any(|name| name == "postgres") {
+        let kubectl = Kubectl::connect(&paths.config, cluster)?;
+        let folder = paths.config.with_file_name("before-upgrade");
+        fs::create_dir_all(&folder)?;
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs();
+        let file = folder.join(format!("postgres-{now}.sql.gz"));
+        services::dump_databases(&kubectl, &file)?;
+        text += &format!("\n  databases: {}", file.display());
+        let mut old: Vec<_> = fs::read_dir(&folder)?
+            .map(|entry| Ok(entry?.path()))
+            .collect::<Result<_>>()?;
+        old.sort();
+        for path in old.iter().rev().skip(3) {
+            fs::remove_file(path).with_context(|| format!("removing {}", path.display()))?;
+        }
+    }
+    Ok(text)
+}
+
+/// Keeps the newest three.
+const KEEP_STATE: &str = "\
+set -euo pipefail
+folder=/var/lib/klab/before-upgrade
+install -d -m 700 /var/lib/klab \"$folder\"
+/usr/local/bin/k0s backup --save-path \"$folder\" >/dev/null 2>\"$folder/log\" || { tail -n 5 \"$folder/log\" >&2; exit 1; }
+chmod 600 \"$folder\"/*
+ls -1t \"$folder\"/*.tar.gz | tail -n +4 | xargs -r rm --
+ls -1t \"$folder\"/*.tar.gz | head -n 1
+";
 
 pub fn login(file: &Path, args: &LoginArgs) -> Result<()> {
     let platform = Platform::load(file)?;
@@ -482,7 +595,7 @@ pub fn existing(file: &Path) -> Result<(Paths, ClusterFile)> {
     if !paths.config.exists() {
         bail!("there is no cluster yet. Create it with: klab up");
     }
-    let cluster = ClusterFile::load(&paths.config)?;
+    let cluster = ClusterFile::load_existing(&paths.config)?;
     Ok((paths, cluster))
 }
 
@@ -515,7 +628,7 @@ impl Change {
         let pending = read_if_exists(&paths.pending)?;
         let current = match &on_disk {
             Some(text) if pending.as_deref() != Some("first") => Some(
-                ClusterFile::parse(text)
+                ClusterFile::parse_existing(text)
                     .with_context(|| format!("reading {}", paths.config.display()))?,
             ),
             _ => None,
@@ -603,6 +716,21 @@ impl Change {
             }
         }
         Ok(())
+    }
+
+    /// Versions that differ from the ones in use. New things do not count.
+    fn newer(&self) -> Result<Vec<String>> {
+        let (Some(_), Some(old)) = (&self.current, &self.on_disk) else {
+            return Ok(Vec::new());
+        };
+        let mut changes = differences(old, &self.new)?;
+        if let Some(old) = &self.old_services {
+            changes.extend(differences(old, &self.new_services)?);
+        }
+        Ok(changes
+            .into_iter()
+            .filter(|line| is_version(line))
+            .collect())
     }
 
     fn confirm(&self, yes: bool) -> Result<()> {
@@ -694,6 +822,16 @@ impl Change {
     }
 }
 
+/// Lines of `differences` about the version of something that stays.
+fn is_version(line: &str) -> bool {
+    line.starts_with("~ ")
+        && line.split(": ").next().is_some_and(|key| {
+            key.ends_with("k0s.version")
+                || (key.contains(".charts.") && key.ends_with(".version"))
+                || key.ends_with(".ref.commit")
+        })
+}
+
 /// Refuse what cannot be changed by applying a new configuration.
 fn check_change(current: &ClusterFile, new: &ClusterFile) -> Result<()> {
     for old in &current.hosts {
@@ -744,6 +882,51 @@ mod tests {
         let text = render(&platform, machines, Path::new("/keys")).unwrap();
         let cluster = ClusterFile::parse(&text).unwrap();
         (text, cluster)
+    }
+
+    #[test]
+    fn versions_go_up_one_step_at_a_time() {
+        for (old, new) in [
+            ("v1.36.7+k0s.0", "v1.36.8+k0s.0"),
+            ("v1.36.8+k0s.0", "v1.37.0+k0s.1"),
+            ("v1.36.10+k0s.0", "v1.36.10+k0s.1"),
+        ] {
+            check_versions(old, new).unwrap();
+        }
+        for (old, new) in [
+            ("v1.36.10+k0s.0", "v1.36.9+k0s.0"),
+            ("v1.36.8+k0s.0", "v1.38.0+k0s.0"),
+            ("v1.36.8+k0s.0", "v2.0.0+k0s.0"),
+        ] {
+            assert!(check_versions(old, new).is_err(), "{old} {new}");
+        }
+    }
+
+    #[test]
+    fn only_other_versions_need_an_upgrade() {
+        let machines = [machine(LOCAL, NodeRole::ControllerWorker, None)];
+        let text = |more: &str| {
+            let platform =
+                Platform::parse(&format!("name: lab\nnodes: [{{host: local}}]\n{more}")).unwrap();
+            render(&platform, &machines, Path::new("/keys")).unwrap()
+        };
+        let count = |old: &str, new: &str| {
+            let lines = differences(old, new).unwrap();
+            lines.iter().filter(|line| is_version(line)).count()
+        };
+        let old =
+            text("overrides: {kubernetes: v1.36.7+k0s.0, charts: {openebs: {version: 4.6.1}}}");
+        assert_eq!(count(&old, &text("")), 2);
+        let (one, _) = cluster(&machines);
+        let (two, _) = cluster(&[
+            machines[0].clone(),
+            machine("10.0.0.2", NodeRole::Worker, Some("nvidia")),
+        ]);
+        assert_eq!(count(&one, &two), 0);
+        assert!(
+            is_version("~ spec.resources.modules.spec.ref.commit: a -> b")
+                || is_version("~ spec.resources.modules/GitRepository.spec.ref.commit: a -> b")
+        );
     }
 
     #[test]
