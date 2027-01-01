@@ -2,6 +2,7 @@
 //! Flux installs. klab only says which ones, and gives them their passwords.
 
 use std::{
+    net::ToSocketAddrs,
     thread,
     time::{Duration, Instant},
 };
@@ -14,7 +15,7 @@ use crate::{apps, kubectl::Kubectl, platform::Platform, secrets::Store};
 const REPOSITORY: &str = "https://github.com/Adam-Al-Rahman/kubernetes-orchestration.git";
 
 /// The tested version of the modules. A commit cannot be changed afterwards.
-const MODULES: &str = "72b778d8e6a410b52a517969bfd45f036711bdf6";
+const MODULES: &str = "ff795f417f0123a6f6afcbefd44fb439e1ba77cd";
 
 const LIMIT: Duration = Duration::from_secs(1200);
 
@@ -30,6 +31,24 @@ pub fn manifest(platform: &Platform, store: &mut Store) -> Result<Value> {
         }),
         kustomization("base", "base", json!([])),
     ];
+    let sites = platform.sites();
+    if let Some(certificates) = platform.certificates.as_ref().filter(|_| !sites.is_empty()) {
+        let ca = match &certificates.ca {
+            Some(path) => std::fs::read_to_string(path)
+                .with_context(|| format!("reading certificates.ca, {}", path.display()))?,
+            None => String::new(),
+        };
+        let mut module = kustomization("gateway", "gateway", json!([{"name": "base"}]));
+        let settings = json!([{
+            "email": certificates.email,
+            "server": certificates.server,
+            "ca": ca,
+            "sites": sites,
+        }]);
+        module["spec"]["postBuild"] =
+            json!({"substitute": {"SETTINGS": apps::as_settings(&settings)}});
+        resources.push(module);
+    }
     for name in platform.services.enabled() {
         let mut depends = json!([{"name": "base"}]);
         if name == "infisical" {
@@ -43,6 +62,16 @@ pub fn manifest(platform: &Platform, store: &mut Store) -> Result<Value> {
             module["spec"]["postBuild"] = json!({"substitute": {
                 "INSTANCES": if several { "\"2\"" } else { "\"1\"" },
                 "SEVERAL": format!("\"{several}\""),
+            }});
+        }
+        if name == "forgejo" {
+            let site = sites.iter().find(|site| site.name == name);
+            module["spec"]["postBuild"] = json!({"substitute": match site {
+                Some(site) => json!({
+                    "DOMAIN": site.domain,
+                    "ADDRESS": format!("https://{}/", site.domain),
+                }),
+                None => json!({"DOMAIN": "localhost", "ADDRESS": "http://localhost:3000/"}),
             }});
         }
         resources.push(module);
@@ -82,7 +111,9 @@ pub fn kustomization(name: &str, module: &str, depends: Value) -> Value {
 pub fn installed(manifest: &Value) -> Vec<String> {
     resources(manifest, "Kustomization")
         .filter(|name| {
-            *name != "base" && !name.starts_with("app-") && !name.starts_with("database-")
+            !["base", "gateway"].contains(name)
+                && !name.starts_with("app-")
+                && !name.starts_with("database-")
         })
         .map(str::to_owned)
         .collect()
@@ -381,6 +412,38 @@ fn open(
     Ok(())
 }
 
+/// The public domains, and where each has to point.
+pub fn public(kubectl: &Kubectl, platform: &Platform) -> Result<()> {
+    let sites = platform.sites();
+    if sites.is_empty() {
+        return Ok(());
+    }
+    let address = kubectl.read(&[
+        "-n",
+        "gateway",
+        "get",
+        "service",
+        "gateway",
+        "-o",
+        "jsonpath={.status.loadBalancer.ingress[*].ip}",
+    ])?;
+    println!("\nPublic, through the machine with the address {address}:");
+    for site in sites {
+        let points_to = (site.domain.as_str(), 443)
+            .to_socket_addrs()
+            .ok()
+            .and_then(|mut found| found.next());
+        match points_to {
+            Some(found) => println!("  https://{} (points to {})", site.domain, found.ip()),
+            None => println!(
+                "  https://{} (points nowhere yet: at your domain provider, add an A record with the public address of that machine)",
+                site.domain
+            ),
+        }
+    }
+    Ok(())
+}
+
 /// What is wrong now, and what to do about it, according to the monitoring.
 pub fn alerts(kubectl: &Kubectl) -> Result<Vec<String>> {
     let answer = kubectl.read(&[
@@ -455,7 +518,11 @@ pub fn login(kubectl: &Kubectl, platform: &Platform, store: &mut Store, name: &s
             "service/forgejo-http",
             &["3000"],
             &format!(
-                "Website:  http://localhost:3000\nUser:     platform-admin\nPassword: {}",
+                "Website:  {}\nUser:     platform-admin\nPassword: {}",
+                match platform.sites().iter().find(|site| site.name == name) {
+                    Some(site) => format!("https://{}", site.domain),
+                    None => "http://localhost:3000".into(),
+                },
                 store.password("forgejo-admin")?
             ),
         )?,

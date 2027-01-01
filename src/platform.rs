@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{bail, Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Value};
 
 use crate::{
@@ -26,6 +26,8 @@ pub struct Platform {
     pub services: Services,
     #[serde(default)]
     pub apps: BTreeMap<String, App>,
+    /// Needed as soon as something has a domain.
+    pub certificates: Option<Certificates>,
     #[serde(default)]
     pub overrides: Overrides,
 }
@@ -36,9 +38,68 @@ pub struct Platform {
 pub struct Services {
     postgres: Switch,
     rustfs: Switch,
-    forgejo: Switch,
+    forgejo: Forgejo,
     monitoring: Switch,
     infisical: Switch,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(try_from = "Value")]
+pub struct Forgejo {
+    on: Switch,
+    domain: Option<String>,
+}
+
+impl TryFrom<Value> for Forgejo {
+    type Error = String;
+
+    /// On, off, or on with a domain.
+    fn try_from(value: Value) -> Result<Self, String> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Public {
+            domain: String,
+        }
+        if value.is_mapping() {
+            let public: Public = serde_yaml::from_value(value)
+                .map_err(|error| format!("forgejo is on, off or {{domain: NAME}}: {error}"))?;
+            return Ok(Self {
+                on: Switch(true),
+                domain: Some(public.domain),
+            });
+        }
+        Ok(Self {
+            on: Switch::try_from(value)?,
+            domain: None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Certificates {
+    /// For messages of the authority about the certificates.
+    pub email: String,
+    /// Another authority than Let's Encrypt, such as the one of a company.
+    #[serde(default = "lets_encrypt")]
+    pub server: String,
+    /// The file with its certificate, when computers do not know it.
+    pub ca: Option<std::path::PathBuf>,
+}
+
+fn lets_encrypt() -> String {
+    "https://acme-v02.api.letsencrypt.org/directory".into()
+}
+
+/// Something that the internet can reach.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Site {
+    pub name: String,
+    pub namespace: String,
+    pub domain: String,
+    pub url: String,
+    /// A path that visitors may use only a few times each minute.
+    pub login: String,
 }
 
 impl Services {
@@ -46,7 +107,7 @@ impl Services {
         [
             ("postgres", self.postgres),
             ("rustfs", self.rustfs),
-            ("forgejo", self.forgejo),
+            ("forgejo", self.forgejo.on),
             ("monitoring", self.monitoring),
             ("infisical", self.infisical),
         ]
@@ -145,6 +206,50 @@ impl Platform {
         node.role.unwrap_or(NodeRole::ControllerWorker)
     }
 
+    /// Everything that is public. Nothing else can be reached from outside.
+    pub fn sites(&self) -> Vec<Site> {
+        let forgejo = self.services.forgejo.domain.iter().map(|domain| Site {
+            name: "forgejo".into(),
+            namespace: "forgejo".into(),
+            domain: domain.clone(),
+            url: "http://forgejo-http.forgejo.svc.cluster.local:3000".into(),
+            login: "/user/login".into(),
+        });
+        let apps = self.apps.iter().filter_map(|(name, app)| {
+            Some(Site {
+                name: format!("app-{name}"),
+                namespace: format!("app-{name}"),
+                domain: app.domain.clone()?,
+                url: format!("http://app.app-{name}.svc.cluster.local"),
+                login: app.login.clone().unwrap_or_default(),
+            })
+        });
+        forgejo.chain(apps).collect()
+    }
+
+    fn validate_sites(&self) -> Result<()> {
+        let sites = self.sites();
+        let mut seen = BTreeSet::new();
+        for site in &sites {
+            let domain = &site.domain;
+            if !domain.contains('.') || !crate::provision::is_rfc1123_hostname(domain) {
+                bail!("{domain:?} is not a domain. Write it like shop.example.com, in small letters and without https://");
+            }
+            if !seen.insert(domain) {
+                bail!("the domain {domain} is used twice");
+            }
+        }
+        if !sites.is_empty() && self.certificates.is_none() {
+            bail!("a public domain needs a certificate. Add your address for messages about it: certificates: {{email: you@example.com}}");
+        }
+        if let Some(certificates) = &self.certificates {
+            if !certificates.email.contains('@') || !certificates.server.starts_with("https://") {
+                bail!("`certificates` needs an `email`, and its `server` starts with https://");
+            }
+        }
+        Ok(())
+    }
+
     /// Machines that run ordinary containers.
     pub fn workers(&self) -> usize {
         self.nodes
@@ -196,6 +301,7 @@ impl Platform {
         for (name, app) in &self.apps {
             app.validate(name, &on)?;
         }
+        self.validate_sites()?;
         if let Some(commit) = &self.overrides.modules {
             if commit.len() != 40 || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                 bail!("overrides.modules must be a complete commit: 40 letters and digits");
@@ -236,6 +342,43 @@ mod tests {
 
     fn error(text: &str) -> String {
         format!("{:#}", Platform::parse(text).unwrap_err())
+    }
+
+    #[test]
+    fn only_what_has_a_domain_is_public() {
+        let parse =
+            |more: &str| Platform::parse(&format!("name: lab\nnodes: [{{host: local}}]\n{more}"));
+        let mail = "certificates: {email: a@example.com}";
+        let quiet = "apps: {shop: {image: 'b:1', port: 3000}}\nservices: {forgejo: on}";
+        assert!(parse(quiet).unwrap().sites().is_empty());
+        let open = "apps: {shop: {image: 'b:1', port: 3000, domain: shop.example.com, login: /in}}\nservices: {forgejo: {domain: git.example.com}}";
+        let sites = parse(&format!("{open}\n{mail}")).unwrap().sites();
+        let domains: Vec<&str> = sites.iter().map(|site| site.domain.as_str()).collect();
+        assert_eq!(domains, ["git.example.com", "shop.example.com"]);
+        assert_eq!(sites[1].login, "/in");
+
+        for (text, part) in [
+            (open.to_owned(), "certificates: {email"),
+            (
+                format!("{open}\n{mail}").replace("git.", "shop."),
+                "used twice",
+            ),
+            (
+                format!("{open}\n{mail}").replace("git.example.com", "https://x.com"),
+                "is not a domain",
+            ),
+            (
+                format!("{open}\n{mail}").replace("domain: shop.example.com, ", ""),
+                "needs a `domain`",
+            ),
+            (
+                format!("{open}\ncertificates: {{email: me}}"),
+                "needs an `email`",
+            ),
+        ] {
+            let error = format!("{:#}", parse(&text).unwrap_err());
+            assert!(error.contains(part), "{text}: {error}");
+        }
     }
 
     #[test]
@@ -286,6 +429,7 @@ mod tests {
         };
         assert_eq!(on("{postgres: on, rustfs: off}"), ["postgres"]);
         assert_eq!(on("{rustfs: true}"), ["rustfs"]);
+        assert_eq!(on("{forgejo: on}"), ["forgejo"]);
         assert_eq!(
             on("{postgres: on, infisical: on}"),
             ["postgres", "infisical"]

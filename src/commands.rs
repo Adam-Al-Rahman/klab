@@ -330,7 +330,8 @@ pub fn status(file: &Path) -> Result<()> {
     } else {
         println!("\nNot ready:\n  {}", waiting.join("\n  "));
     }
-    let on: Vec<&str> = Platform::load(file)?.services.enabled().collect();
+    let platform = Platform::load(file)?;
+    let on: Vec<&str> = platform.services.enabled().collect();
     if on.contains(&"postgres") {
         match services::database_load(&kubectl) {
             Ok(load) => println!("{load}"),
@@ -344,7 +345,7 @@ pub fn status(file: &Path) -> Result<()> {
             Err(error) => println!("Alerts: unknown ({error:#})"),
         }
     }
-    Ok(())
+    services::public(&kubectl, &platform)
 }
 
 pub fn verify(file: &Path) -> Result<()> {
@@ -689,7 +690,7 @@ impl Change {
             "\n{} is ready. Test it any time with: klab verify",
             cluster.name
         );
-        Ok(())
+        services::public(&kubectl, &self.platform)
     }
 }
 

@@ -22,6 +22,10 @@ pub struct App {
     /// An address that answers 200 when the application works.
     #[serde(default = "root")]
     health: String,
+    /// Makes it public, with HTTPS.
+    pub domain: Option<String>,
+    /// The path that receives passwords: ten tries a minute for each visitor.
+    pub login: Option<String>,
     #[serde(default)]
     pub uses: BTreeSet<Use>,
     #[serde(default)]
@@ -130,6 +134,14 @@ impl App {
         if !self.health.starts_with('/') {
             bail!("apps.{name}: `health` is a path, such as /healthz");
         }
+        if let Some(login) = &self.login {
+            if !login.starts_with('/') || login.contains(['`', ' ']) {
+                bail!("apps.{name}: `login` is a path, such as /login");
+            }
+            if self.domain.is_none() {
+                bail!("apps.{name}: `login` limits visitors from the internet, so it needs a `domain`");
+            }
+        }
         if self.scale.min == 0 || self.scale.max < self.scale.min {
             bail!("apps.{name}: `scale` needs a min of at least 1, and a max that is not smaller");
         }
@@ -198,14 +210,16 @@ pub fn manifests(platform: &Platform, store: &mut Store) -> Result<Vec<Value>> {
             depends.push(json!({"name": format!("database-{name}")}));
         }
         let mut module = kustomization(&full, "app", json!(depends));
-        // Flux would read << as the start of a template.
-        let settings = json!([app.inputs(name, &fingerprint)])
-            .to_string()
-            .replace('<', "\\u003c");
+        let settings = as_settings(&json!([app.inputs(name, &fingerprint)]));
         module["spec"]["postBuild"] = json!({"substitute": {"NAME": name, "SETTINGS": settings}});
         objects.push(module);
     }
     Ok(objects)
+}
+
+/// JSON for a module. Flux would read << as the start of a template.
+pub fn as_settings(value: &Value) -> String {
+    value.to_string().replace('<', "\\u003c")
 }
 
 /// The module that makes the database of one application or service.

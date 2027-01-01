@@ -113,6 +113,20 @@ Removing an application from `klab.yaml` removes it from the cluster, but keeps 
 
 `klab status` says when no machine has room for another copy, and when PostgreSQL is the bottleneck.
 
+**Public access:** nothing can be reached from the internet unless it has a `domain`:
+
+```yaml
+apps:
+  shop:
+    domain: shop.example.com
+    login: /login            # ten tries a minute for each visitor
+services:
+  forgejo: {domain: git.example.com}
+certificates: {email: you@example.com}
+```
+
+`klab up` then opens the ports 80 and 443 on one machine, gets certificates from Let's Encrypt and renews them. Two steps are yours: point the domain at that machine (`klab up` shows its address), and let both ports through at your provider or router. All visitors enter through that one machine: while it is off, the websites are too.
+
 **Several machines:** give each a `role` in `klab.yaml`, or use `klab node add`. Traffic between them is then encrypted. With two machines for containers, PostgreSQL keeps a second copy on the other machine, which takes over when the first one fails, and applications move by themselves. Files in RustFS and the cache of an application live on one machine: when it fails, they wait until it is back.
 
 **Generated files:** klab keeps the k0sctl configuration and the login of the cluster in `.klab/`, which Git ignores. Do not edit them. `klab plan --full` prints the configuration.

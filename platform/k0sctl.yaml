@@ -121,6 +121,9 @@ spec:
                       clusterPoolIPv4MaskSize: 24
                   loadBalancer:
                     algorithm: maglev
+                  # Lets the gateway answer on the address of its machine.
+                  nodeIPAM:
+                    enabled: true
                   # No L7 policies here, so no standing Envoy pod on each node.
                   envoy:
                     enabled: false
