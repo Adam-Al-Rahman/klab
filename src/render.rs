@@ -172,6 +172,8 @@ fn address(
 }
 
 /// The complete k0sctl configuration.
+const TUNNEL: &str = "                  tunnelProtocol: vxlan\n";
+
 pub fn render(platform: &Platform, machines: &[Machine], secrets: &Path) -> Result<String> {
     let api = &machines
         .iter()
@@ -181,6 +183,15 @@ pub fn render(platform: &Platform, machines: &[Machine], secrets: &Path) -> Resu
     let base = BASE
         .replace("KLAB_API_ADDRESS", api)
         .replace("KLAB_NAME", &platform.name);
+    let base = if machines.len() > 1 {
+        // Nobody on the network between the machines can read along.
+        base.replace(
+            TUNNEL,
+            &format!("{TUNNEL}                  encryption: {{enabled: true, type: wireguard}}\n"),
+        )
+    } else {
+        base
+    };
     let mut root: Value = serde_yaml::from_str(&base).context("klab's own template")?;
 
     let hosts = machines
@@ -577,6 +588,13 @@ pub(crate) mod tests {
             machine("10.0.0.5", NodeRole::ControllerWorker, None),
         ];
         let lines = differences(&rendered("", &one).unwrap(), &rendered("", &two).unwrap());
-        assert_eq!(lines.unwrap(), ["+ spec.hosts.node-2: (new settings)"]);
+        let lines = lines.unwrap();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines.contains(&"+ spec.hosts.node-2: (new settings)".to_owned()));
+        // Traffic between machines is encrypted as soon as there are two.
+        assert!(
+            lines.iter().any(|line| line.contains("cilium")),
+            "{lines:?}"
+        );
     }
 }

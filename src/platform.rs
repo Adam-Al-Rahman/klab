@@ -145,6 +145,14 @@ impl Platform {
         node.role.unwrap_or(NodeRole::ControllerWorker)
     }
 
+    /// Machines that run ordinary containers.
+    pub fn workers(&self) -> usize {
+        self.nodes
+            .iter()
+            .filter(|node| self.role(node) != NodeRole::Controller)
+            .count()
+    }
+
     fn validate(&self) -> Result<()> {
         check_name(&self.name)?;
         if self.nodes.is_empty() {

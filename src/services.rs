@@ -14,7 +14,7 @@ use crate::{apps, kubectl::Kubectl, platform::Platform, secrets::Store};
 const REPOSITORY: &str = "https://github.com/Adam-Al-Rahman/kubernetes-orchestration.git";
 
 /// The tested version of the modules. A commit cannot be changed afterwards.
-const MODULES: &str = "277104721c99b8b620ccf2576d83540564802b72";
+const MODULES: &str = "72b778d8e6a410b52a517969bfd45f036711bdf6";
 
 const LIMIT: Duration = Duration::from_secs(1200);
 
@@ -36,7 +36,16 @@ pub fn manifest(platform: &Platform, store: &mut Store) -> Result<Value> {
             resources.push(apps::database(name));
             depends = json!([{"name": "base"}, {"name": "database-infisical"}]);
         }
-        resources.push(kustomization(name, name, depends));
+        let mut module = kustomization(name, name, depends);
+        if name == "postgres" {
+            // A second copy on another machine, which takes over when one fails.
+            let several = platform.workers() > 1;
+            module["spec"]["postBuild"] = json!({"substitute": {
+                "INSTANCES": if several { "\"2\"" } else { "\"1\"" },
+                "SEVERAL": format!("\"{several}\""),
+            }});
+        }
+        resources.push(module);
     }
     resources.extend(apps::manifests(platform, store)?);
     Ok(json!({

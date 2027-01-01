@@ -150,6 +150,7 @@ pub(crate) fn remove_node(config_path: &Path, args: NodeRemoveArgs) -> Result<()
     }
     verify_removed(&kubectl, node.as_deref(), &target, host, survivor.as_ref())
         .with_context(|| retry.clone())?;
+    replace_database_copy(&kubectl, &volumes)?;
     if is_controller {
         remove_controller_secrets(&target)?;
     }
@@ -265,6 +266,36 @@ fn find_node(nodes: &[JsonValue], address: &str, hostname: &str) -> Option<Strin
 }
 
 /// Persistent volumes whose node affinity names this node.
+/// PostgreSQL waits forever for the disk of a copy that was on the removed
+/// machine. Without that claim it makes a new copy elsewhere.
+fn replace_database_copy(kubectl: &Kubectl, lost: &[String]) -> Result<()> {
+    let lost: Vec<&str> = lost
+        .iter()
+        .filter_map(|volume| volume.strip_prefix("postgres/")?.split(' ').next())
+        .collect();
+    if lost.is_empty() {
+        return Ok(());
+    }
+    let claims = kubectl.items_in("postgres", "persistentvolumeclaims")?;
+    if claims.len() <= lost.len() {
+        // The only copy. Only its owner can decide what to do with it.
+        return Ok(());
+    }
+    for name in lost {
+        kubectl.show(&["-n", "postgres", "delete", "pvc", name, "--wait=false"])?;
+        kubectl.show(&[
+            "-n",
+            "postgres",
+            "delete",
+            "pod",
+            name,
+            "--ignore-not-found",
+            "--wait=false",
+        ])?;
+    }
+    Ok(())
+}
+
 fn local_volumes(volumes: &[JsonValue], node: &str) -> Vec<String> {
     let on_node = |volume: &&JsonValue| {
         volume["spec"]["nodeAffinity"]["required"]["nodeSelectorTerms"]

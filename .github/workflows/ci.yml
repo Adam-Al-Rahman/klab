@@ -12,6 +12,11 @@ on:
 permissions:
   contents: read
 
+# A newer version of a branch makes the tests of the older one pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -78,6 +83,9 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
         test: [cluster, platform, apps, services]
+        include:
+          # Three virtual machines. GitHub's ARM machines cannot run any.
+          - {runner: ubuntu-24.04, test: nodes}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

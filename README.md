@@ -113,6 +113,8 @@ Removing an application from `klab.yaml` removes it from the cluster, but keeps 
 
 `klab status` says when no machine has room for another copy, and when PostgreSQL is the bottleneck.
 
+**Several machines:** give each a `role` in `klab.yaml`, or use `klab node add`. Traffic between them is then encrypted. With two machines for containers, PostgreSQL keeps a second copy on the other machine, which takes over when the first one fails, and applications move by themselves. Files in RustFS and the cache of an application live on one machine: when it fails, they wait until it is back.
+
 **Generated files:** klab keeps the k0sctl configuration and the login of the cluster in `.klab/`, which Git ignores. Do not edit them. `klab plan --full` prints the configuration.
 
 **Other machines:** klab uses your SSH configuration. Log in once with `ssh HOST` first, so that SSH knows the machine, and make sure that user is root or may use `sudo` without a password. For a machine you can also set `address` (when klab picks the wrong one), `user`, `port` and `key`, and `shared: true` (a GPU worker that also runs ordinary containers).
