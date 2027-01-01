@@ -88,13 +88,18 @@ fn list_nodes(config_path: &Path) -> Result<()> {
     println!("CLUSTER {} ({})", cluster.name, cluster.kubernetes_version);
     for host in cluster.hosts {
         println!(
-            "{}\t{}\tprivate={}\tssh={}@{}:{}\taccelerator={}\tordinary-workloads={}",
+            "{}\t{}\tprivate={}\t{}\taccelerator={}\tordinary-workloads={}",
             host.role,
             host.hostname.as_deref().unwrap_or("-"),
             host.private_address,
-            host.ssh_user,
-            host.ssh_address,
-            host.ssh_port,
+            if host.ssh_address == crate::ssh::LOCAL {
+                "this machine".to_owned()
+            } else {
+                format!(
+                    "ssh={}@{}:{}",
+                    host.ssh_user, host.ssh_address, host.ssh_port
+                )
+            },
             host.accelerator.as_deref().unwrap_or("cpu"),
             if host.runs_general_workloads {
                 "yes"

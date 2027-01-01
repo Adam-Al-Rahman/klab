@@ -302,16 +302,18 @@ pub fn verify(file: &Path) -> Result<()> {
 }
 
 fn refuses_strangers(kubectl: &Kubectl) -> Result<bool> {
-    let question = [
-        "auth",
-        "can-i",
-        "list",
-        "secrets",
-        "-A",
-        "--as=system:anonymous",
-    ];
-    let (allowed, answer) = kubectl.send(&question, "")?;
-    if !allowed && !answer.lines().any(|line| line.starts_with("no")) {
+    let (allowed, answer) = kubectl.send(
+        &[
+            "get",
+            "secrets",
+            "-A",
+            "-o",
+            "name",
+            "--as=system:anonymous",
+        ],
+        "",
+    )?;
+    if !allowed && !answer.contains("Forbidden") {
         bail!("{answer}");
     }
     Ok(!allowed)
