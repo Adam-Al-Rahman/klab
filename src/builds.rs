@@ -238,7 +238,7 @@ fn accepted(kubectl: &Kubectl, token: &str, path: &str) -> Result<bool> {
 fn forgejo(kubectl: &Kubectl, command: &[&str]) -> Result<String> {
     let arguments = [&EXEC[..], &["forgejo", "--", "forgejo"], command].concat();
     let answer = kubectl.read(&arguments)?.trim().to_owned();
-    if answer.len() < 20 || !answer.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+    if !is_login(&answer) {
         bail!(
             "Forgejo did not give a login with: forgejo {}",
             command.join(" ")
@@ -247,9 +247,31 @@ fn forgejo(kubectl: &Kubectl, command: &[&str]) -> Result<String> {
     Ok(answer)
 }
 
+/// One word, and not a message. Some contain - and _.
+fn is_login(answer: &str) -> bool {
+    answer.len() >= 20
+        && answer
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_a_login_from_a_message() {
+        assert!(is_login("dGhpcyBpcyBub3Qg-YSByZWFsIGxvZ2lu_IGF0IGFsb"));
+        assert!(is_login(&"0a".repeat(20)));
+        for answer in [
+            "",
+            "short",
+            "Command error: the server is down",
+            "first\nsecond-line-of-it",
+        ] {
+            assert!(!is_login(answer), "{answer}");
+        }
+    }
 
     #[test]
     fn machines_know_the_registry_only_while_there_is_one() {
