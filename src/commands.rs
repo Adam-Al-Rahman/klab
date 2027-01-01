@@ -675,6 +675,8 @@ impl Change {
             &serde_yaml::to_string(&services::manifest(&self.platform, &mut store)?)?,
         )?;
         services::apply(&kubectl, &self.platform, &mut store)?;
+        // After a stop, the containers may still be starting.
+        power::wait_until_ready(&kubectl, &targets(&cluster)?)?;
         fs::remove_file(&self.paths.pending).context("noting that the work is finished")?;
         println!(
             "\n{} is ready. Test it any time with: klab verify",
