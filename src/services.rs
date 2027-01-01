@@ -298,7 +298,10 @@ fn is_passing(answer: &str) -> bool {
 /// With one machine left, PostgreSQL goes back to one copy. Its operator never
 /// removes a copy that cannot start, such as one whose machine is gone.
 fn drop_lost_copy(kubectl: &Kubectl) -> Result<()> {
-    let clusters = kubectl.items_in("postgres", "clusters.postgresql.cnpg.io")?;
+    // During the first installation, Kubernetes does not know this kind yet.
+    let clusters = kubectl
+        .items_in("postgres", "clusters.postgresql.cnpg.io")
+        .unwrap_or_default();
     let Some(cluster) = clusters.first() else {
         return Ok(());
     };
