@@ -7,7 +7,7 @@
 klab runs on Linux (x86_64 and aarch64). Download the static binary from the [releases page](https://github.com/Adam-Al-Rahman/klab/releases) and check it:
 
 ```bash
-version=v0.2.0
+version=v0.3.0
 arch=$(uname -m)
 curl -fLO "https://github.com/Adam-Al-Rahman/klab/releases/download/$version/klab-linux-$arch"
 curl -fLO "https://github.com/Adam-Al-Rahman/klab/releases/download/$version/SHA256SUMS"
@@ -20,9 +20,9 @@ Or build it from source; see [Build](#build).
 
 ## Before you rely on it
 
-klab changes machines as root. Every change to `main`, and a weekly run, prepares nodes on Ubuntu 24.04 and 26.04, Debian 13, Fedora 43, openSUSE Tumbleweed and Arch Linux, and creates a real one-node cluster on x86_64 and aarch64 ([CI](.github/workflows/ci.yml)).
+klab changes machines as root. Every change to `main`, and a weekly run, prepares nodes on Ubuntu 24.04 and 26.04, Debian 13, Fedora 43, openSUSE Tumbleweed and Arch Linux, creates real one-node platforms with services and applications on x86_64 and aarch64, and one with a controller and two workers on x86_64 ([CI](.github/workflows/ci.yml)).
 
-Not covered by those tests: clusters with several machines (adding and removing real nodes, several controllers), NVIDIA GPUs, WSL2, and RHEL-family distributions other than Fedora. WSL2 with an NVIDIA GPU is used daily on one development machine. Try the others on a spare machine first. While the version is 0.x, commands and defaults may still change between minor versions; see the [changelog](CHANGELOG.md).
+Not covered by those tests: several controllers, several machines on aarch64, NVIDIA GPUs, WSL2, and RHEL-family distributions other than Fedora. WSL2 with an NVIDIA GPU is used daily on one development machine. Try the others on a spare machine first. While the version is 0.x, commands and defaults may still change between minor versions; see the [changelog](CHANGELOG.md).
 
 ## A new cluster
 
