@@ -1,5 +1,6 @@
 pub mod app;
 mod apps;
+mod builds;
 pub mod cli;
 mod commands;
 pub mod config;

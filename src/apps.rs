@@ -160,7 +160,7 @@ impl App {
     }
 
     /// The values for the module. They can be read in the cluster: no passwords.
-    fn inputs(&self, name: &str, secrets: &str) -> Value {
+    fn inputs(&self, name: &str, secrets: &str, registry: bool) -> Value {
         json!({
             "name": name,
             "image": self.image,
@@ -175,6 +175,7 @@ impl App {
             "memory": self.memory,
             "internet": self.internet,
             "user": self.user,
+            "registry": registry,
             "secrets": secrets,
         })
     }
@@ -209,8 +210,9 @@ pub fn manifests(platform: &Platform, store: &mut Store) -> Result<Vec<Value>> {
             objects.push(database(name));
             depends.push(json!({"name": format!("database-{name}")}));
         }
+        let registry = platform.apps_from_registry().any(|found| found == name);
         let mut module = kustomization(&full, "app", json!(depends));
-        let settings = as_settings(&json!([app.inputs(name, &fingerprint)]));
+        let settings = as_settings(&json!([app.inputs(name, &fingerprint, registry)]));
         module["spec"]["postBuild"] = json!({"substitute": {"NAME": name, "SETTINGS": settings}});
         objects.push(module);
     }

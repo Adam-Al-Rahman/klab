@@ -11,12 +11,14 @@ use std::{
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
-use crate::{apps, kubectl::Kubectl, platform::Platform, secrets::Store};
+use crate::{
+    apps, builds, config::ClusterFile, kubectl::Kubectl, platform::Platform, secrets::Store,
+};
 
 const REPOSITORY: &str = "https://github.com/Adam-Al-Rahman/kubernetes-orchestration.git";
 
 /// The tested version of the modules. A commit cannot be changed afterwards.
-const MODULES: &str = "ff795f417f0123a6f6afcbefd44fb439e1ba77cd";
+const MODULES: &str = "4199723d302fc10a8bd9c6b5225a1804e56bff95";
 
 const LIMIT: Duration = Duration::from_secs(1200);
 
@@ -34,16 +36,11 @@ pub fn manifest(platform: &Platform, store: &mut Store) -> Result<Value> {
     ];
     let sites = platform.sites();
     if let Some(certificates) = platform.certificates.as_ref().filter(|_| !sites.is_empty()) {
-        let ca = match &certificates.ca {
-            Some(path) => std::fs::read_to_string(path)
-                .with_context(|| format!("reading certificates.ca, {}", path.display()))?,
-            None => String::new(),
-        };
         let mut module = kustomization("gateway", "gateway", json!([{"name": "base"}]));
         let settings = json!([{
             "email": certificates.email,
             "server": certificates.server,
-            "ca": ca,
+            "ca": platform.authority()?,
             "sites": sites,
         }]);
         module["spec"]["postBuild"] =
@@ -67,14 +64,22 @@ pub fn manifest(platform: &Platform, store: &mut Store) -> Result<Value> {
         }
         if name == "forgejo" {
             let site = sites.iter().find(|site| site.name == name);
-            module["spec"]["postBuild"] = json!({"substitute": match site {
+            let mut settings = match site {
                 Some(site) => json!({
                     "DOMAIN": site.domain,
                     "ADDRESS": format!("https://{}/", site.domain),
                 }),
                 None => json!({"DOMAIN": "localhost", "ADDRESS": "http://localhost:3000/"}),
-            }});
+            };
+            settings["BUILDS"] = format!("\"{}\"", platform.builds()).into();
+            module["spec"]["postBuild"] = json!({"substitute": settings});
         }
+        resources.push(module);
+    }
+    if platform.builds() {
+        let depends = json!([{"name": "forgejo"}, {"name": "gateway"}]);
+        let mut module = kustomization("builds", "builds", depends);
+        module["spec"]["postBuild"] = json!({"substitute": {"DOMAIN": platform.registry()}});
         resources.push(module);
     }
     resources.extend(apps::manifests(platform, store)?);
@@ -112,7 +117,7 @@ pub fn kustomization(name: &str, module: &str, depends: Value) -> Value {
 pub fn installed(manifest: &Value) -> Vec<String> {
     resources(manifest, "Kustomization")
         .filter(|name| {
-            !["base", "gateway"].contains(name)
+            !["base", "gateway", "builds"].contains(name)
                 && !name.starts_with("app-")
                 && !name.starts_with("database-")
         })
@@ -212,7 +217,12 @@ pub fn secret(namespace: &str, name: &str, data: Value) -> Value {
 }
 
 /// Hand everything to Flux, and wait until it is installed.
-pub fn apply(kubectl: &Kubectl, platform: &Platform, store: &mut Store) -> Result<()> {
+pub fn apply(
+    kubectl: &Kubectl,
+    cluster: &ClusterFile,
+    platform: &Platform,
+    store: &mut Store,
+) -> Result<()> {
     println!("\nInstalling the services...");
     let end = Instant::now() + LIMIT;
     let flux = [
@@ -228,7 +238,8 @@ pub fn apply(kubectl: &Kubectl, platform: &Platform, store: &mut Store) -> Resul
         Ok(if ready { vec![] } else { vec![answer] })
     })?;
 
-    let objects = credentials(platform, store)?;
+    let mut objects = credentials(platform, store)?;
+    objects.extend(builds::prepare(cluster, platform)?);
     // First on disk: a password that only the cluster knows would be lost with it.
     store.save()?;
     send(
@@ -237,12 +248,24 @@ pub fn apply(kubectl: &Kubectl, platform: &Platform, store: &mut Store) -> Resul
     )?;
     let manifest = manifest(platform, store)?;
     send(kubectl, &manifest)?;
+    let look = || -> Result<Vec<String>> {
+        let found =
+            kubectl.items_in("flux-system", "kustomizations.kustomize.toolkit.fluxcd.io")?;
+        Ok(waiting(&found, &manifest))
+    };
+    if platform.registry().is_some() {
+        // The others wait for logins that only a running Forgejo can give.
+        println!("Waiting for: forgejo");
+        wait(end, "Forgejo", || {
+            let mut waiting = look()?;
+            waiting.retain(|line| line.starts_with("forgejo:"));
+            Ok(waiting)
+        })?;
+        builds::log_in(kubectl, platform)?;
+    }
     let mut shown = Vec::new();
     wait(end, "the services", || {
-        let waiting = waiting(
-            &kubectl.items_in("flux-system", "kustomizations.kustomize.toolkit.fluxcd.io")?,
-            &manifest,
-        );
+        let waiting = look()?;
         let names: Vec<String> = waiting
             .iter()
             .map(|line| line.split(':').next().unwrap_or(line).to_owned())
@@ -255,7 +278,7 @@ pub fn apply(kubectl: &Kubectl, platform: &Platform, store: &mut Store) -> Resul
     })
 }
 
-fn send(kubectl: &Kubectl, manifest: &Value) -> Result<()> {
+pub fn send(kubectl: &Kubectl, manifest: &Value) -> Result<()> {
     let arguments = [
         "apply",
         "--server-side",

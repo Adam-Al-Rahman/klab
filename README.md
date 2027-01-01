@@ -128,6 +128,23 @@ certificates: {email: you@example.com}
 
 `klab up` then opens the ports 80 and 443 on one machine, gets certificates from Let's Encrypt and renews them. Two steps are yours: point the domain at that machine (`klab up` shows its address), and let both ports through at your provider or router. All visitors enter through that one machine: while it is off, the websites are too.
 
+**Builds:** with `forgejo: {domain: git.example.com, builds: on}`, a push to Forgejo can build an image. Each job gets a throwaway container without root, which reaches Forgejo and the internet, but none of your services. Without jobs, no container runs. In the repository, save a Forgejo token that may write packages as the secret `REGISTRY_TOKEN`, and add `.forgejo/workflows/build.yaml`:
+
+```yaml
+on: {push: {branches: [main]}}
+jobs:
+  build:
+    runs-on: linux
+    steps:
+      - uses: actions/checkout@v4
+      - run: build-image my-team/shop:${{ github.sha }}
+        env:
+          REGISTRY_USER: my-name
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+```
+
+Then write `image: git.example.com/my-team/shop:COMMIT` in `klab.yaml` and run `klab up`, which also gives the application a login to fetch it. A build does not change a running application by itself.
+
 **Upgrades:** each klab release brings tested versions of everything. Install it, look at `klab plan`, and run `klab upgrade`. It checks the platform, keeps a copy of the cluster's state (on the controller, in `/var/lib/klab/before-upgrade`) and of all databases (in `.klab/before-upgrade`), replaces one machine after the other, and checks again. It stops at the first problem; running it again continues. With one machine, applications pause while Kubernetes and the database restart.
 
 **Several machines:** give each a `role` in `klab.yaml`, or use `klab node add`. Traffic between them is then encrypted. With two machines for containers, PostgreSQL keeps a second copy on the other machine, which takes over when the first one fails, and applications move by themselves. Files in RustFS and the cache of an application live on one machine: when it fails, they wait until it is back.

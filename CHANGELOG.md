@@ -7,6 +7,7 @@ klab follows [semantic versioning](https://semver.org). While the version is 0.x
 - New: `klab.yaml` describes a platform in one file. `klab init` writes it, `klab plan` shows what it would change, and `klab up` creates, changes or repairs the cluster.
 - New: `klab start`, `klab stop`, `klab status`, `klab verify` and `klab secrets create`. `klab node add`, `remove` and `list` work with `klab.yaml` when there is one, and with `k0sctl.yaml` as before when there is none.
 - New: `services` in `klab.yaml` turns on PostgreSQL and RustFS, and `klab login` opens them.
+- `forgejo: {domain: ..., builds: on}` builds images when somebody pushes, without root. Applications can use images from Forgejo.
 - `klab upgrade` moves a platform to the versions of a new klab. It checks first, keeps a copy, and stops at the first problem. `klab up` no longer changes versions.
 - Public access: `domain` gives an application or Forgejo an HTTPS address, with certificates from Let's Encrypt and a limit on login attempts.
 - Several machines: encrypted traffic between them, and a second copy of PostgreSQL that takes over when a machine fails.

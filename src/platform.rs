@@ -48,6 +48,8 @@ pub struct Services {
 pub struct Forgejo {
     on: Switch,
     domain: Option<String>,
+    /// Build images when somebody pushes.
+    builds: Switch,
 }
 
 impl TryFrom<Value> for Forgejo {
@@ -59,18 +61,23 @@ impl TryFrom<Value> for Forgejo {
         #[serde(deny_unknown_fields)]
         struct Public {
             domain: String,
+            #[serde(default)]
+            builds: Switch,
         }
         if value.is_mapping() {
-            let public: Public = serde_yaml::from_value(value)
-                .map_err(|error| format!("forgejo is on, off or {{domain: NAME}}: {error}"))?;
+            let public: Public = serde_yaml::from_value(value).map_err(|error| {
+                format!("forgejo is on, off or {{domain: NAME, builds: on}}: {error}")
+            })?;
             return Ok(Self {
                 on: Switch(true),
                 domain: Some(public.domain),
+                builds: public.builds,
             });
         }
         Ok(Self {
             on: Switch::try_from(value)?,
             domain: None,
+            builds: Switch(false),
         })
     }
 }
@@ -225,6 +232,34 @@ impl Platform {
             })
         });
         forgejo.chain(apps).collect()
+    }
+
+    /// The domain under which Forgejo stores images.
+    pub fn registry(&self) -> Option<&str> {
+        self.services.forgejo.domain.as_deref()
+    }
+
+    pub fn builds(&self) -> bool {
+        self.services.forgejo.builds.0
+    }
+
+    /// Applications whose image is on Forgejo.
+    pub fn apps_from_registry(&self) -> impl Iterator<Item = &str> {
+        let start = self.registry().map(|domain| format!("{domain}/"));
+        self.apps.iter().filter_map(move |(name, app)| {
+            app.image
+                .starts_with(start.as_deref()?)
+                .then_some(name.as_str())
+        })
+    }
+
+    /// The certificate of a private authority. Empty without one.
+    pub fn authority(&self) -> Result<String> {
+        match self.certificates.as_ref().and_then(|own| own.ca.as_ref()) {
+            Some(path) => fs::read_to_string(path)
+                .with_context(|| format!("reading certificates.ca, {}", path.display())),
+            None => Ok(String::new()),
+        }
     }
 
     fn validate_sites(&self) -> Result<()> {
