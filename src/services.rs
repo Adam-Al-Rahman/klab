@@ -258,6 +258,8 @@ pub fn apply(
     if !postgres {
         let kinds = "databases.postgresql.cnpg.io,databaseroles.postgresql.cnpg.io";
         let_go(kubectl, "postgres", kinds)?;
+        // Without its operator and network rules, the server takes minutes to stop.
+        let_go(kubectl, "postgres", "clusters.postgresql.cnpg.io")?;
     }
     if !platform.builds() {
         let kinds = "scaledjobs.keda.sh,triggerauthentications.keda.sh";
@@ -312,7 +314,15 @@ fn let_go(kubectl: &Kubectl, namespace: &str, kinds: &str) -> Result<()> {
         return Ok(());
     }
     let (deleted, answer) = kubectl.send(
-        &["-n", namespace, "delete", kinds, "--all", "--timeout=2m"],
+        &[
+            "-n",
+            namespace,
+            "delete",
+            kinds,
+            "--all",
+            "--cascade=foreground",
+            "--timeout=5m",
+        ],
         "",
     )?;
     // The definition of the kind goes last, after all of them.

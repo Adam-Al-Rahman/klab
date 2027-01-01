@@ -67,8 +67,8 @@ sudo test -d "$kept"
 
 # A platform may also be empty.
 sed -i -E 's/postgres: on/postgres: off/' klab.yaml
-"$KLAB" up --yes --remove postgres
-for _ in $(seq 120); do k get namespace postgres >/dev/null 2>&1 || break; sleep 2; done
+timed "$KLAB" up --yes --remove postgres
+for _ in $(seq 60); do k get namespace postgres >/dev/null 2>&1 || break; sleep 2; done
 refuse k get namespace postgres
 "$KLAB" verify
 "$KLAB" plan | grep 'Nothing to change'
