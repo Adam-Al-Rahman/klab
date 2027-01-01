@@ -183,11 +183,12 @@ spec:
                     analytics:
                       enabled: false
                     # It only makes and deletes folders. OpenEBS's own image brings
-                    # Python and OpenSSL with known vulnerabilities.
+                    # Python and OpenSSL with known vulnerabilities. Deleting needs
+                    # `flock -w`, which busybox and Alpine do not have.
                     helperPod:
                       image:
-                        repository: library/busybox
-                        tag: "1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5"
+                        repository: library/ubuntu
+                        tag: "26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd"
 
               - name: flux-operator
                 chartname: oci://ghcr.io/controlplaneio-fluxcd/charts/flux-operator

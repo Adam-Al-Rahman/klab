@@ -242,10 +242,13 @@ pub fn apply(
     objects.extend(builds::prepare(cluster, platform)?);
     // First on disk: a password that only the cluster knows would be lost with it.
     store.save()?;
-    send(
-        kubectl,
-        &json!({"apiVersion": "v1", "kind": "List", "items": objects}),
-    )?;
+    // A platform without services has none, and Kubernetes refuses an empty list.
+    if !objects.is_empty() {
+        send(
+            kubectl,
+            &json!({"apiVersion": "v1", "kind": "List", "items": objects}),
+        )?;
+    }
     let manifest = manifest(platform, store)?;
     send(kubectl, &manifest)?;
     let look = || -> Result<Vec<String>> {

@@ -42,9 +42,9 @@ grep -qE '^(No alerts\.|Alerts:)' status
 kill "$forgejo" "$monitoring" "$infisical"
 "$KLAB" plan | grep 'Nothing to change'
 
-# The helper that makes and deletes folders has no known vulnerabilities, and no statistics are sent.
+# klab's own choice of the helper that makes and deletes folders, and no statistics.
 provisioner=$(k -n openebs get deploy -o yaml)
-grep -q 'library/busybox:.*@sha256:' <<<"$provisioner"
+grep -q 'library/ubuntu:.*@sha256:' <<<"$provisioner"
 [[ $(grep -A1 OPENEBS_IO_ENABLE_ANALYTICS <<<"$provisioner") == *'"false"'* ]]
 measurements=$(k get pv -o json | jq -r '.items[] | select(.spec.claimRef.namespace == "monitoring") | .spec.local.path')
 kept=$(k get pv -o json | jq -r '.items[] | select(.spec.claimRef.namespace == "forgejo") | .spec.local.path')
@@ -64,4 +64,12 @@ for _ in $(seq 60); do sudo test -e "$measurements" || break; sleep 2; done
 refuse sudo test -e "$measurements"
 sudo test -d "$kept"
 "$KLAB" verify
+
+# A platform may also be empty.
+sed -i -E 's/postgres: on/postgres: off/' klab.yaml
+"$KLAB" up --yes --remove postgres
+for _ in $(seq 60); do k get namespace postgres >/dev/null 2>&1 || break; sleep 2; done
+refuse k get namespace postgres
+"$KLAB" verify
+"$KLAB" plan | grep 'Nothing to change'
 echo "Passed: services on $(uname -m)"
