@@ -7,7 +7,7 @@
 klab runs on Linux (x86_64 and aarch64). Download the static binary from the [releases page](https://github.com/Adam-Al-Rahman/klab/releases) and check it:
 
 ```bash
-version=v0.3.1
+version=v0.4.0
 arch=$(uname -m)
 curl -fLO "https://github.com/Adam-Al-Rahman/klab/releases/download/$version/klab-linux-$arch"
 curl -fLO "https://github.com/Adam-Al-Rahman/klab/releases/download/$version/SHA256SUMS"

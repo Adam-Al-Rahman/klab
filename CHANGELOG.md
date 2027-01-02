@@ -2,7 +2,7 @@
 
 klab follows [semantic versioning](https://semver.org). While the version is 0.x, a minor release may change commands or defaults.
 
-## Unreleased
+## 0.4.0 - 2027-01-02
 
 - `klab backup` saves all databases, files, caches and keys, encrypted, to the place under `backup` in `klab.yaml`. `klab status` shows the age of the last backup.
 - `klab restore` brings a backup back: here, or on new machines together with `klab up`. `--check` only tests that it would work.
