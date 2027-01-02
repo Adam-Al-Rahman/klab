@@ -9,7 +9,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{ErrorKind, IsTerminal, Write},
+    io::{BufRead, BufReader, ErrorKind, IsTerminal, Write},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -221,19 +221,33 @@ impl Repository {
 
     /// Whether there is one at this place, which this password opens.
     fn exists(&self) -> Result<bool> {
-        let output = self
+        let mut child = self
             .command(&["cat", "config"])
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
             .context("starting restic")?;
-        match output.status.code() {
+        let errors = child.stderr.take().context("no messages of restic")?;
+        let mut messages = Vec::new();
+        for line in BufReader::new(errors).lines() {
+            let line = line.context("reading what restic says")?;
+            // restic would try again for 15 minutes, without a word.
+            if line.contains("bucket does not exist") {
+                child.kill().context("stopping restic")?;
+                child.wait().context("waiting for restic")?;
+                return Ok(false);
+            }
+            if line.contains("retrying after") {
+                println!("{} does not answer yet: {line}", self.place);
+            }
+            messages.push(line);
+        }
+        match child.wait().context("waiting for restic")?.code() {
             Some(0) => Ok(true),
             Some(10) => Ok(false),
             Some(12) => bail!("the password does not fit the backups in {}", self.place),
-            _ => bail!(
-                "cannot use {}: {}",
-                self.place,
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
+            _ => bail!("cannot use {}: {}", self.place, messages.join("\n")),
         }
     }
 
@@ -1007,7 +1021,25 @@ fn bring_back_keys(repository: &Repository, end: &Snapshot, file: &Path) -> Resu
         fs::rename(&new, &folder).with_context(|| format!("creating {}", folder.display()))?;
         println!("Created {}", folder.display());
     }
-    println!("\nNext:\n  1. In {}, put the machines of today under `nodes`, and check `backup`.\n  2. klab up\n  3. klab restore\nIf `klab up` ends because an application whose image is on Forgejo is not ready, go on with 3.", file.display());
+    let platform = Platform::load(file)?;
+    println!("\nNext:\n  1. In {}, put the machines of today under `nodes`, and check `backup`.\n  2. klab up\n  3. klab restore", file.display());
+    if let Some(ca) = platform
+        .certificates
+        .as_ref()
+        .and_then(|own| own.ca.as_ref())
+    {
+        println!(
+            "Before 2, also put back {}, the certificate of your own authority.",
+            ca.display()
+        );
+    }
+    let apps: Vec<String> = platform
+        .apps_from_registry()
+        .map(|name| format!("app-{name}"))
+        .collect();
+    if !apps.is_empty() {
+        println!("The images of {} are in the backup too. When `klab up` waits only for that, stop it with Ctrl+C, go on with 3, and run `klab up` once more.", apps.join(", "));
+    }
     Ok(())
 }
 

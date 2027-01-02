@@ -87,6 +87,15 @@ before=$(login)
 "$KLAB" up --yes
 [ "$before" = "$(login)" ]
 
+# For rebuild.sh, which has nothing but this backup.
+if [ -n "${RUNNER_TEMP:-}" ]; then
+  sudo install -d -o "$USER" /mnt/klab-backup
+  echo 'backup: {to: /mnt/klab-backup/lab}' >> klab.yaml
+  "$KLAB" backup
+  sed -n 's/^backup: //p' ~/.klab-secrets/lab/passwords.yaml > /mnt/klab-backup/password
+  tar -cf "$RUNNER_TEMP/backup.tar" -C /mnt/klab-backup lab password
+fi
+
 # Off again: nothing is left behind.
 sed -i 's/, builds: on//' klab.yaml
 "$KLAB" up --yes

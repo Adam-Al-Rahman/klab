@@ -2,6 +2,13 @@
 
 klab follows [semantic versioning](https://semver.org). While the version is 0.x, a minor release may change commands or defaults.
 
+## Unreleased
+
+- Fixed: the first `klab backup` to S3 seemed to hang for 15 minutes when the bucket did not exist. klab makes it now, and says when a place does not answer.
+- Security: `klab node remove` stops the containers on the removed machine. Before, they kept running there, connected to the cluster, until the machine restarted. `klab up` could then wait many minutes for PostgreSQL.
+- `klab up` says why, when it waits long for a service.
+- After bringing back `klab.yaml` and the keys on a new machine, `klab restore` says what else this platform needs.
+
 ## 0.4.0 - 2027-01-02
 
 - `klab backup` saves all databases, files, caches and keys, encrypted, to the place under `backup` in `klab.yaml`. `klab status` shows the age of the last backup.

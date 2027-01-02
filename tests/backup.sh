@@ -8,7 +8,7 @@ TESTS=$(realpath "$(dirname "$0")")
 . "$TESTS/data.sh"
 
 "$KLAB" init lab
-sed -i 's/forgejo: off/forgejo: on/' klab.yaml
+sed -i -E 's/(forgejo|infisical): off/\1: on/' klab.yaml
 cat >> klab.yaml <<YAML
 backup: {to: /mnt/klab-backup/lab}
 apps:
@@ -20,6 +20,8 @@ apps:
     uses: [postgres, valkey, rustfs]
 YAML
 sudo install -d -o "$USER" /mnt/klab-backup
+# S3 storage that has nothing to do with the platform.
+podman run -d --name s3 -p 127.0.0.1:9100:9000 -e RUSTFS_ACCESS_KEY=tester -e RUSTFS_SECRET_KEY=only-for-this-test docker.io/rustfs/rustfs:1.1.0 >/dev/null
 timed "$KLAB" up --yes
 "$KLAB" status | grep 'Backups: none yet'
 refuse "$KLAB" backup --list
@@ -29,7 +31,7 @@ timed "$KLAB" backup | tee first
 grep -q 'Write down the password' first
 "$KLAB" status | grep 'less than an hour ago'
 "$KLAB" backup --list | tee list
-grep -qE 'databases/shop.*caches/app-shop.*files/forgejo.*files/rustfs' list
+grep -qE 'databases/infisical.*databases/shop.*caches/app-shop.*files/forgejo.*files/rustfs' list
 # Nobody can read it, and klab does not show the password.
 refuse grep -rqE 'PostgreSQL|platform-admin' /mnt/klab-backup
 refuse grep -qF "$(sed -n 's/^backup: //p' ~/.klab-secrets/lab/passwords.yaml)" first list
@@ -73,6 +75,15 @@ write_word three
 expect_word three
 if [ -n "${RUNNER_TEMP:-}" ]; then
   sed -n 's/^backup: //p' ~/.klab-secrets/lab/passwords.yaml > /mnt/klab-backup/password
-  tar -cf "$RUNNER_TEMP/backup.tar" -C /mnt/klab-backup lab password
+  tar -cf "$RUNNER_TEMP/backup.tar" -C /mnt/klab-backup lab password infisical.json
 fi
+
+# The same to S3, where nobody made the bucket.
+sed -i 's,^backup: .*,backup: {to: "s3:http://127.0.0.1:9100/klab"},' klab.yaml
+refuse timeout 60 "$KLAB" backup # without a login
+printf '# storage\nAWS_ACCESS_KEY_ID=tester\nAWS_SECRET_ACCESS_KEY=only-for-this-test\n' > ~/.klab-secrets/lab/backup.env
+timed timeout 120 "$KLAB" backup
+"$KLAB" backup --list
+timed "$KLAB" restore --check
+no_leftovers
 echo "Passed: backup on $(uname -m)"

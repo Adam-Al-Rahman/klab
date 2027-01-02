@@ -7,8 +7,8 @@ use serde::Deserialize;
 #[command(
     name = "klab",
     version,
-    about = "Provision Linux nodes and manage k0s through native k0sctl configuration",
-    long_about = "klab discovers and prepares Linux hosts (package repositories, CRI-O, crun, kernel prerequisites, and supported accelerator integration), then delegates Kubernetes installation to k0sctl. You describe the platform in klab.yaml."
+    about = "Your own Kubernetes platform, from one file",
+    long_about = "klab builds a secure Kubernetes platform on your own or rented Linux machines, from one file: klab.yaml.\n\nBegin with: klab init, klab plan, klab up. Then look at: klab status"
 )]
 pub struct Cli {
     /// Work from your own k0sctl configuration instead of klab.yaml (`cluster`

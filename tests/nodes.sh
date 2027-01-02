@@ -136,7 +136,10 @@ refuse visit
 refuse "$KLAB" node remove 192.168.122.13 --yes
 timed "$KLAB" node remove 192.168.122.13 --yes --abandon-volumes
 refuse grep -q 192.168.122.13 klab.yaml
-"$KLAB" up --yes
+# Nothing of the cluster keeps running there, such as the tunnel for the API server.
+left=$(on 13 'sudo find /sys/fs/cgroup/kubepods.slice -name cgroup.procs -exec cat {} + 2>/dev/null | wc -l; pgrep -c "konnectivity|proxy-agent|cilium-agent" || true')
+[ "$(echo $left)" = "0 0" ] || { echo "still running on the removed machine: $left" >&2; on 13 ps -eo pid,args | tail -40; exit 1; }
+timed "$KLAB" up --yes
 [ "$(sql -c 'select a from kept')" = 42 ]
 "$KLAB" verify
 "$KLAB" plan | grep 'Nothing to change'
