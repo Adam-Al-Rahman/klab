@@ -283,6 +283,8 @@ pub fn apply(
         builds::log_in(kubectl, platform)?;
     }
     let mut shown = Vec::new();
+    let mut since = Instant::now();
+    let mut explained = false;
     wait(end, "the services", || {
         if postgres {
             drop_lost_copy(kubectl)?;
@@ -295,6 +297,11 @@ pub fn apply(
         if names != shown && !names.is_empty() {
             println!("Waiting for: {}", names.join(", "));
             shown = names;
+            since = Instant::now();
+            explained = false;
+        } else if !explained && !waiting.is_empty() && since.elapsed().as_secs() >= 120 {
+            println!("This takes longer than usual:\n  {}", waiting.join("\n  "));
+            explained = true;
         }
         Ok(waiting)
     })
