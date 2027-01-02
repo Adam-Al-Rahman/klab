@@ -122,7 +122,7 @@ timed "$KLAB" up --yes | tee up
 entry=$(k -n gateway get service gateway -o 'jsonpath={.status.loadBalancer.ingress[*].ip}')
 grep -q "$entry" up
 curl -fsS -d "{\"ip\": \"$entry\"}" http://127.0.0.1:8055/set-default-ipv4
-k -n gateway delete pod --all >/dev/null # asks for the certificate again
+"$KLAB" up --yes # asks for the certificate again
 visit() { curl -fsS --connect-timeout 5 --cacert root.pem --resolve "shop.example.com:443:$entry" https://shop.example.com/; }
 until_ok visit
 # The limits count visitors by address: it must be the real one.

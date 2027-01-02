@@ -126,7 +126,7 @@ services:
 certificates: {email: you@example.com}
 ```
 
-`klab up` then opens the ports 80 and 443 on one machine, gets certificates from Let's Encrypt and renews them. Two steps are yours: point the domain at that machine (`klab up` shows its address), and let both ports through at your provider or router. All visitors enter through that one machine: while it is off, the websites are too.
+`klab up` then opens the ports 80 and 443 on one machine, gets certificates from Let's Encrypt and renews them. Two steps are yours: point the domain at that machine (`klab up` shows its address), and let both ports through at your provider or router. If you do this after `klab up`, run it once more: it says which domains have no certificate yet, and asks again. All visitors enter through that one machine: while it is off, the websites are too.
 
 **Builds:** with `forgejo: {domain: git.example.com, builds: on}`, a push to Forgejo can build an image. Each job gets a throwaway container without root, which reaches Forgejo and the internet, but none of your services. Without jobs, no container runs. In the repository, save a Forgejo token that may write packages as the secret `REGISTRY_TOKEN`, and add `.forgejo/workflows/build.yaml`:
 

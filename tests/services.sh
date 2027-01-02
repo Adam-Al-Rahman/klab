@@ -42,6 +42,15 @@ grep -qE '^(No alerts\.|Alerts:)' status
 kill "$forgejo" "$monitoring" "$infisical"
 "$KLAB" plan | grep 'Nothing to change'
 
+# klab's own choice of the helper that makes and deletes folders, and no statistics.
+provisioner=$(k -n openebs get deploy -o yaml)
+grep -q 'library/ubuntu:.*@sha256:' <<<"$provisioner"
+[[ $(grep -A1 OPENEBS_IO_ENABLE_ANALYTICS <<<"$provisioner") == *'"false"'* ]]
+measurements=$(k get pv -o json | jq -r '.items[] | select(.spec.claimRef.namespace == "monitoring") | .spec.local.path')
+kept=$(k get pv -o json | jq -r '.items[] | select(.spec.claimRef.namespace == "forgejo") | .spec.local.path')
+sudo test -d "$measurements"
+sudo test -d "$kept"
+
 # They go only when asked by name.
 sed -i -E 's/(forgejo|monitoring|infisical): on/\1: off/' klab.yaml
 refuse "$KLAB" up --yes
@@ -50,5 +59,17 @@ for name in forgejo monitoring infisical; do
   for _ in $(seq 60); do k get namespace "$name" >/dev/null 2>&1 || break; sleep 2; done
   refuse k get namespace "$name"
 done
+# The measurements are deleted from the disk; the repositories stay.
+for _ in $(seq 60); do sudo test -e "$measurements" || break; sleep 2; done
+refuse sudo test -e "$measurements"
+sudo test -d "$kept"
 "$KLAB" verify
+
+# A platform may also be empty.
+sed -i -E 's/postgres: on/postgres: off/' klab.yaml
+timed "$KLAB" up --yes --remove postgres
+for _ in $(seq 60); do k get namespace postgres >/dev/null 2>&1 || break; sleep 2; done
+refuse k get namespace postgres
+"$KLAB" verify
+"$KLAB" plan | grep 'Nothing to change'
 echo "Passed: services on $(uname -m)"

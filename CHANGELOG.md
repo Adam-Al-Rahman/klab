@@ -2,6 +2,14 @@
 
 klab follows [semantic versioning](https://semver.org). While the version is 0.x, a minor release may change commands or defaults.
 
+## Unreleased
+
+- Security: the helper that makes and deletes the folders of databases and applications no longer has critical known vulnerabilities. It is now the official `ubuntu` image.
+- The storage system OpenEBS no longer sends statistics about your cluster to Google Analytics.
+- `klab up` and `klab status` say which domains have no certificate yet. `klab up` asks for it again; before, a domain that did not point to the machine in time never got one.
+- Fixed: `klab up --remove postgres` left the database half removed, so that it could not be turned on again.
+- Fixed: turning off the last service failed with "no objects passed to apply".
+
 ## 0.3.0 - 2027-01-01
 
 One file, `klab.yaml`, now describes the whole platform: machines, services and applications. The commands that work from your own `k0sctl.yaml` stay.
