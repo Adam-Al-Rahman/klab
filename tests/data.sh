@@ -43,5 +43,5 @@ expect_word() { # every place has this word
 no_leftovers() {
   [ -z "$(k -n postgres exec postgres-1 -c postgres -- psql -Atc "select datname from pg_database where datname like 'klab%'")" ]
   [ -z "$(sudo find /var/openebs/local -maxdepth 1 -name '*klab*')" ]
-  [ -z "$(k get deployments,statefulsets -A -o json | grep copies-before-restore)" ]
+  [ "$(k get deployments,statefulsets -A -o json | jq '[.items[].metadata.annotations // {} | select(has("klab.io/copies-before-restore"))] | length')" = 0 ]
 }
