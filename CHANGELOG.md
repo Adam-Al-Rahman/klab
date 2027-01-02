@@ -2,7 +2,7 @@
 
 klab follows [semantic versioning](https://semver.org). While the version is 0.x, a minor release may change commands or defaults.
 
-## Unreleased
+## 0.3.1 - 2027-01-02
 
 - Security: the helper that makes and deletes the folders of databases and applications no longer has critical known vulnerabilities. It is now the official `ubuntu` image.
 - The storage system OpenEBS no longer sends statistics about your cluster to Google Analytics.
