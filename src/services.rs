@@ -22,7 +22,7 @@ use crate::{
 const REPOSITORY: &str = "https://github.com/Adam-Al-Rahman/kubernetes-orchestration.git";
 
 /// The tested version of the modules. A commit cannot be changed afterwards.
-const MODULES: &str = "af0d243d8714e9d1b55cec368d1306b6e71c0358";
+const MODULES: &str = "eb563c7b3e0d62a2d3a4886206ffa88756c20089";
 
 const LIMIT: Duration = Duration::from_secs(1200);
 

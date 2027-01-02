@@ -13,7 +13,7 @@ use anyhow::{bail, Context, Result};
 
 use crate::{
     app::{confirm_or_require_yes, reconcile, survey, target_from_host},
-    apps,
+    apps, backup,
     cli::{
         GpuMode, InitArgs, LoginArgs, LogsArgs, NodeAddArgs, NodeRemoveArgs, NodeRole, PlanArgs,
         SecretsSetArgs, StopArgs, UpArgs, UpgradeArgs,
@@ -46,22 +46,23 @@ services:
   forgejo: off # Git, issues and packages
   monitoring: off # measurements, alerts and dashboards
   infisical: off # a place for the secrets of a team
+# backup: {to: /mnt/backup/klab} # a disk or place outside this machine, for `klab backup`
 ";
 
 /// Where klab keeps what it makes from a `klab.yaml`.
 pub struct Paths {
     /// The generated k0sctl configuration.
-    config: PathBuf,
+    pub config: PathBuf,
     /// What Flux was told to install. Without passwords.
     services: PathBuf,
     /// Exists while a `klab up` is not finished. Contains `first` when it
     /// makes a new cluster.
-    pending: PathBuf,
-    secrets: PathBuf,
+    pub pending: PathBuf,
+    pub secrets: PathBuf,
 }
 
 impl Paths {
-    fn new(file: &Path, name: &str) -> Result<Self> {
+    pub fn new(file: &Path, name: &str) -> Result<Self> {
         let config = k0sctl_config(file);
         let home = std::env::var_os("HOME").context("HOME is not set")?;
         Ok(Self {
@@ -462,6 +463,9 @@ pub fn status(file: &Path) -> Result<()> {
             Err(error) => println!("Alerts: unknown ({error:#})"),
         }
     }
+    if !on.is_empty() {
+        println!("{}", backup::age(&paths, &platform)?);
+    }
     services::public(&kubectl, &platform, Duration::ZERO)
 }
 
@@ -615,7 +619,7 @@ pub fn existing(file: &Path) -> Result<(Paths, ClusterFile)> {
     Ok((paths, cluster))
 }
 
-fn targets(cluster: &ClusterFile) -> Result<Vec<SshTarget>> {
+pub fn targets(cluster: &ClusterFile) -> Result<Vec<SshTarget>> {
     cluster.hosts.iter().map(target_from_host).collect()
 }
 

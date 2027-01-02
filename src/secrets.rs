@@ -139,6 +139,11 @@ impl Store {
         Ok(password)
     }
 
+    /// A password that was made before.
+    pub fn known(&self, name: &str) -> Option<String> {
+        self.passwords.get(name).cloned()
+    }
+
     /// A secret of an application that only its owner knows, such as the key of
     /// a payment service.
     pub fn set_app_secret(&mut self, app: &str, name: &str, value: &str) {

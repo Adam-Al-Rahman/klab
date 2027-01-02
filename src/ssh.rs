@@ -310,6 +310,31 @@ pub fn run_remote_script(target: &SshTarget, script: &str, privileged: bool) -> 
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// A program that runs a script as root on a machine, with its input and output
+/// free for data.
+pub fn script_command(target: &SshTarget, script: &str) -> Result<Command> {
+    target.validate()?;
+    if target.is_local() {
+        let mut command = Command::new("bash");
+        command.args(["-c", AS_ROOT, "klab", script]);
+        return Ok(command);
+    }
+    let mut command = ssh_command(target);
+    command.arg(format!(
+        "bash -c {} klab {}",
+        shell_quote(AS_ROOT),
+        shell_quote(script)
+    ));
+    Ok(command)
+}
+
+const AS_ROOT: &str =
+    r#"if [ "$(id -u)" -eq 0 ]; then exec bash -c "$1"; else exec sudo -n bash -c "$1"; fi"#;
+
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
 /// Bash runs a script from stdin line by line. Inside one group it must read
 /// everything first, so a dropped connection cannot leave half a script
 /// executed, and commands such as package managers cannot swallow the rest.
@@ -351,6 +376,17 @@ mod tests {
             "hostname worker.internal\nuser deploy\nport 22\nproxyjump bastion\nproxycommand none\n",
         ).unwrap();
         assert_eq!(settings.proxy_jump.as_deref(), Some("bastion"));
+    }
+
+    #[test]
+    fn a_script_arrives_unchanged() {
+        let script = "printf '%s' \"it's $((1 + 1))\"";
+        let output = Command::new("bash")
+            .arg("-c")
+            .arg(format!("bash -c {}", shell_quote(script)))
+            .output()
+            .unwrap();
+        assert_eq!(output.stdout, b"it's 2");
     }
 
     #[test]
