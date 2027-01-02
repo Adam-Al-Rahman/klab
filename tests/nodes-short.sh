@@ -87,20 +87,14 @@ k -n kube-system exec "$agent" -c cilium-agent -- cilium-dbg encrypt status | te
 grep -q Wireguard encryption
 grep -qE 'Number of peers: +1' encryption
 
-# --- record everything
-records=$(mktemp -d)
-( trap - ERR; set +e; while :; do
-  { date +%T; k -n postgres get pods,pvc -o wide --no-headers; k -n postgres get clusters.postgresql.cnpg.io postgres -o json | jq -c '{spec: .spec.instances, s: (.status | {phase, phaseReason, instances, readyInstances, currentPrimary, targetPrimary, danglingPVC, initializingPVC, unusablePVC, healthyPVC, conditions: [.conditions[] | "\(.type)=\(.status) \(.message)"]})}'
-    k -n flux-system get kustomizations.kustomize.toolkit.fluxcd.io -o json | jq -r '.items[] | select(.metadata.name | startswith("postgres")) | "\(.metadata.name) gen \(.metadata.generation)/\(.status.observedGeneration) \([.status.conditions[] | "\(.type)=\(.status): \(.message)"] | join(" | "))"' | cut -c1-400; echo; } >> "$records/state" 2>&1
-  sleep 5; done ) & recorder=$!
-tell() { kill "$recorder"; echo "RECORD-BEGIN"; cat "$records/state"; echo "EVENTS"; k -n postgres get events --sort-by=.lastTimestamp | tail -60; echo "OPERATOR"; k -n cnpg-system logs deploy/cloudnative-pg --tail=400 | jq -rc '"\(.ts) \(.level) \(.msg) \(.error // "")"' | uniq -c -f1 | tail -150 | cut -c1-300; echo "FLUX"; k -n flux-system logs deploy/kustomize-controller --tail=200 | grep postgres | tail -40 | cut -c1-400; echo "RECORD-END"; }
 # One machine less. Its database copy is not the only one.
 refuse "$KLAB" node remove 192.168.122.13 --yes
 timed "$KLAB" node remove 192.168.122.13 --yes --abandon-volumes
 refuse grep -q 192.168.122.13 klab.yaml
-timeout 420 "$KLAB" up --yes || true
-tell
-exit 0
+# Nothing of the cluster keeps running there, such as the tunnel for the API server.
+left=$(on 13 'sudo find /sys/fs/cgroup/kubepods.slice -name cgroup.procs -exec cat {} + 2>/dev/null | wc -l; pgrep -c "konnectivity|proxy-agent|cilium-agent" || true')
+[ "$(echo $left)" = "0 0" ] || { echo "still running on the removed machine: $left" >&2; on 13 ps -eo pid,args | tail -40; exit 1; }
+timed "$KLAB" up --yes
 [ "$(sql -c 'select a from kept')" = 42 ]
 "$KLAB" verify
 "$KLAB" plan | grep 'Nothing to change'

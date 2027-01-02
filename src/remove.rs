@@ -150,6 +150,9 @@ pub(crate) fn remove_node(config_path: &Path, args: NodeRemoveArgs) -> Result<()
     }
     verify_removed(&kubectl, node.as_deref(), &target, host, survivor.as_ref())
         .with_context(|| retry.clone())?;
+    if let Err(error) = stop_containers(&target) {
+        eprintln!("Warning: restart {hostname} now. Some of its containers still run and disturb the cluster: {error:#}");
+    }
     replace_database_copy(&kubectl, &volumes)?;
     if is_controller {
         remove_controller_secrets(&target)?;
@@ -228,7 +231,7 @@ fn check_removal(cluster: &ClusterFile, index: usize) -> Result<()> {
     };
     if host.role != "worker" {
         if !others().any(|other| other.role != "worker") {
-            bail!("{} is the only controller; removing it would destroy the cluster. To do that on purpose, use `k0sctl reset`.", host.private_address);
+            bail!("{} is the only controller; removing it would destroy the cluster. To do that on purpose, use `k0sctl reset` and restart the machine.", host.private_address);
         }
         let configured_api = ["spec", "k0s", "config", "spec", "api", "address"]
             .iter()
@@ -463,6 +466,26 @@ fn verify_removed(
     if k0s_installed(target)? {
         bail!("k0s is still installed on {}", host.private_address);
     }
+    Ok(())
+}
+
+/// k0sctl resets k0s without naming CRI-O, so every container keeps running.
+/// One of them is the tunnel between the API server and the machines: requests
+/// to other services would still go to the removed machine, and fail.
+fn stop_containers(target: &SshTarget) -> Result<()> {
+    let output = run_remote_script(
+        target,
+        r#"running() { find /sys/fs/cgroup/kubepods.slice -name cgroup.procs -exec cat {} + 2>/dev/null | wc -l; }
+echo "Stopping $(running) processes of containers that were left."
+timeout 120 systemctl stop kubepods.slice
+for _ in $(seq 10); do [ "$(running)" = 0 ] && exit 0; sleep 1; done
+echo "$(running) processes still run" >&2
+exit 1
+"#,
+        true,
+    )
+    .context("stopping the containers on the removed machine")?;
+    println!("{}", output.trim());
     Ok(())
 }
 

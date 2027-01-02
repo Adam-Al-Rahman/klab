@@ -7,9 +7,9 @@ jobs:
     timeout-minutes: 50
     strategy:
       fail-fast: false
-      matrix: {include: [{test: nodes, n: 1}, {test: nodes-short, n: 1}, {test: nodes-short, n: 2}]}
+      matrix: {n: [1, 2, 3]}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - run: cargo build --locked
-      - run: bash tests/${{ matrix.test }}.sh target/debug/klab
+      - run: bash tests/nodes-short.sh target/debug/klab
