@@ -30,6 +30,11 @@ const K0SCTL_DEFAULT_SHA256: &[(&str, &str)] = &[
         "9b2a4613a68b19d2a5ebc608f8e43f3abbe9c7372d84e0e2041e492ab08742fd",
     ),
 ];
+const RESTIC_VERSION: &str = "0.20.0";
+const RESTIC_SHA256_AMD64: &str =
+    "0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7";
+const RESTIC_SHA256_ARM64: &str =
+    "1188daded239bccb5952a01d2ad33e77a0d3dc34f9d9fc1e7fdda618d44938ef";
 const K0SCTL_DOWNLOAD: &str = "https://github.com/k0sproject/k0sctl/releases/download";
 const K0SCTL_RELEASE_API: &str = "https://api.github.com/repos/k0sproject/k0sctl/releases/tags";
 
@@ -183,6 +188,37 @@ pub fn ensure_k0sctl() -> Result<PathBuf> {
         tracing::warn!(path = %path.display(), required = %required_version, "PATH k0sctl version differs from klab's pinned version; using a verified managed binary");
     }
     install_k0sctl(&required_version)
+}
+
+/// restic, which stores the backups. Always klab's own tested version.
+pub fn ensure_restic() -> Result<PathBuf> {
+    let (architecture, expected) = match env::consts::ARCH {
+        "x86_64" => ("amd64", RESTIC_SHA256_AMD64),
+        "aarch64" => ("arm64", RESTIC_SHA256_ARM64),
+        other => bail!("backups are not possible from a computer with the processor {other}"),
+    };
+    let directory = tool_dir()?.join("restic").join(RESTIC_VERSION);
+    let binary = directory.join("restic");
+    if is_executable(&binary) {
+        return Ok(binary);
+    }
+    let name = format!("restic_{RESTIC_VERSION}_linux_{architecture}.bz2");
+    let bytes = http_client()?
+        .get(format!(
+            "https://github.com/restic/restic/releases/download/v{RESTIC_VERSION}/{name}"
+        ))
+        .send_with_retries()
+        .context("downloading restic")?
+        .error_for_status()
+        .context("restic download failed")?
+        .bytes()
+        .context("reading downloaded restic")?;
+    verify_sha256(&bytes, expected, &name)?;
+    let mut program = Vec::new();
+    std::io::Read::read_to_end(&mut bzip2::read::BzDecoder::new(&bytes[..]), &mut program)
+        .context("unpacking restic")?;
+    install_binary(&directory, "restic", &program)?;
+    Ok(binary)
 }
 
 pub fn ensure_kubectl(kubernetes_version: &str) -> Result<PathBuf> {

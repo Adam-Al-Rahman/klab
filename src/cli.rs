@@ -44,6 +44,10 @@ pub enum Commands {
     Start,
     /// Stop the platform, databases last. All data is kept.
     Stop(StopArgs),
+    /// Save all data and keys, encrypted, to the place under `backup` in klab.yaml.
+    Backup(BackupArgs),
+    /// Bring back a backup, here or on new machines.
+    Restore(RestoreArgs),
     /// Move the platform to the versions of this klab, step by step.
     Upgrade(UpgradeArgs),
     /// The applications of klab.yaml.
@@ -105,6 +109,31 @@ pub struct UpArgs {
 #[derive(Debug, Clone, Args)]
 pub struct StopArgs {
     /// Do not ask, also when this stops several machines.
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct BackupArgs {
+    /// Show the backups instead of making one.
+    #[arg(long)]
+    pub list: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct RestoreArgs {
+    /// Which one, as in `klab backup --list`. Default: the newest.
+    pub backup: Option<String>,
+    /// Where the backups are, when klab.yaml does not say it.
+    #[arg(long, value_name = "PLACE")]
+    pub from: Option<String>,
+    /// Test that the backup can be loaded here. Changes nothing.
+    #[arg(long)]
+    pub check: bool,
+    /// Do not first back up what is replaced, for a platform too broken for that.
+    #[arg(long)]
+    pub without_backup: bool,
+    /// Do not ask.
     #[arg(long)]
     pub yes: bool,
 }

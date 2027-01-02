@@ -60,6 +60,7 @@ services:                  # what is not mentioned is off
   forgejo: off             # Git, issues and packages
   monitoring: off          # measurements, alerts and dashboards
   infisical: off           # a place for the secrets of a team
+backup: {to: /mnt/backup/klab} # for `klab backup`
 apps:
   shop:
     image: ghcr.io/me/shop:1.4.0
@@ -78,6 +79,8 @@ overrides:                 # only for urgent fixes
 | `klab login SERVICE` | Opens a service as its administrator: a database prompt, or a website that only your computer can open |
 | `klab app list`, `klab logs APP` | Shows the applications, and what one of them writes |
 | `klab secrets set APP NAME` | Gives an application a secret, such as the key of a payment service. klab asks for the value |
+| `klab backup`, `klab backup --list` | Saves all data and keys, encrypted, and shows what was saved |
+| `klab restore [BACKUP]` | Brings back the newest backup, or the one you name. `--check` only tests that it would work |
 | `klab upgrade` | Moves to the versions of this klab, step by step, and stops at the first problem |
 | `klab stop`, `klab start` | Stops everything, databases last, and starts it again. Data is kept |
 | `klab node add HOST --role worker` | Writes the machine into `klab.yaml` and adds it to the cluster |
@@ -88,6 +91,18 @@ overrides:                 # only for urgent fixes
 All commands are safe to repeat. Commands that change machines ask first; `--yes` skips the question.
 
 **Keys:** they are in `~/.klab-secrets/<name>/`, readable by you only, and never in Git. Keep a copy outside the machine: without it, a backup of the cluster cannot be read. klab refuses to work with a missing or different key instead of making the cluster's passwords unreadable.
+
+**Backups:** `klab backup` saves every database, the files in RustFS and Forgejo, the caches, `klab.yaml` and the keys. Applications keep running. Measurements are not saved. [restic](https://restic.net) encrypts everything, stores only what changed, and keeps 7 daily, 4 weekly and 6 monthly backups. `backup.to` is a folder on **another disk**, or a place outside your home such as `s3:https://HOST/BUCKET` or `sftp:USER@HOST:/FOLDER`; put the login for S3 into `~/.klab-secrets/<name>/backup.env`, as `AWS_ACCESS_KEY_ID=...` and `AWS_SECRET_ACCESS_KEY=...`.
+
+Write down the password of the backups (the line `backup:` in `~/.klab-secrets/<name>/passwords.yaml`) and keep it outside the computer: without it nobody can read them. klab does not start backups by itself. For one each night, add this line with `crontab -e`, and look at `klab status`, which shows the age of the last one:
+
+```
+0 3 * * * cd ~/platform && ~/.local/bin/klab backup >> .klab/backup.log 2>&1
+```
+
+`klab restore` first saves what is there now, loads the backup next to it, and replaces the data only when all of it has loaded; meanwhile the applications are stopped for a moment. Try it with `klab restore --check` once in a while: it loads everything and changes nothing. It needs free space for a second copy of the data.
+
+**On new machines**, when the old ones are lost: run `klab restore --from PLACE` in an empty folder. It asks for the password and brings back `klab.yaml` and the keys. Correct the machines in `klab.yaml`, then run `klab up` and `klab restore`.
 
 **Services:** each one is a module in [kubernetes-orchestration](https://github.com/Adam-Al-Rahman/kubernetes-orchestration/tree/main/modules), which Flux installs from the exact commit that this version of klab was tested with. klab makes their passwords. Turning off a service that is installed needs `klab up --remove SERVICE`, because its data goes too.
 

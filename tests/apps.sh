@@ -35,39 +35,6 @@ for _ in $(seq 20); do [ "$(curl -fs http://localhost:8000/)" = hello ] && break
 [ "$(curl -fs http://localhost:8000/)" = hello ]
 kill "$login"
 
-# Commands in the place of an application, with its connections and its network.
-try() { # APP IMAGE SCRIPT
-  local name="try-$RANDOM" phase
-  k apply -f - >/dev/null <<YAML
-apiVersion: v1
-kind: Pod
-metadata: {name: $name, namespace: app-$1}
-spec:
-  restartPolicy: Never
-  automountServiceAccountToken: false
-  securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
-  containers:
-    - name: try
-      image: $2
-      command: [sh, -c, '$3']
-      envFrom: [{secretRef: {name: connections}}]
-      env: [{name: HOME, value: /tmp}]
-      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
-      volumeMounts: [{name: ca, mountPath: /etc/klab/postgres}]
-  volumes: [{name: ca, secret: {secretName: postgres-ca}}]
-YAML
-  for _ in $(seq 90); do
-    phase=$(k -n "app-$1" get pod "$name" -o 'jsonpath={.status.phase}')
-    case "$phase" in Succeeded | Failed) break ;; esac
-    sleep 1
-  done
-  k -n "app-$1" logs "$name" | tail -n 5
-  [ "$phase" = Succeeded ]
-}
-PSQL=ghcr.io/cloudnative-pg/postgresql:18.7-standard-trixie
-RC=docker.io/rustfs/rc:v0.1.40
-S3='export RC_HOST_s="http://$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY@${AWS_ENDPOINT_URL_S3#http://}"; echo hi > /tmp/f;'
-
 # Its own database, encrypted and with a checked certificate, and no other.
 try shop $PSQL 'psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "create table t (a int)" -c "select ssl from pg_stat_ssl where pid = pg_backend_pid() and ssl" | grep -w t'
 try blog $PSQL 'psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "create table t (a int)"'

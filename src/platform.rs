@@ -28,6 +28,8 @@ pub struct Platform {
     pub apps: BTreeMap<String, App>,
     /// Needed as soon as something has a domain.
     pub certificates: Option<Certificates>,
+    /// Where `klab backup` saves everything.
+    pub backup: Option<Backup>,
     #[serde(default)]
     pub overrides: Overrides,
 }
@@ -92,6 +94,13 @@ pub struct Certificates {
     pub server: String,
     /// The file with its certificate, when computers do not know it.
     pub ca: Option<std::path::PathBuf>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Backup {
+    /// A folder on another disk, or a place restic knows, such as S3.
+    pub to: String,
 }
 
 fn lets_encrypt() -> String {
@@ -337,6 +346,9 @@ impl Platform {
             app.validate(name, &on)?;
         }
         self.validate_sites()?;
+        if let Some(backup) = &self.backup {
+            crate::backup::check_place(&backup.to)?;
+        }
         if let Some(commit) = &self.overrides.modules {
             if commit.len() != 40 || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                 bail!("overrides.modules must be a complete commit: 40 letters and digits");

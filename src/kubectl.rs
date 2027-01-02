@@ -25,7 +25,7 @@ impl Kubectl {
         })
     }
 
-    fn command(&self, args: &[&str]) -> Command {
+    pub fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(&self.binary);
         command.args(args).env("KUBECONFIG", &self.kubeconfig);
         command
