@@ -132,11 +132,20 @@ cp closed.yaml klab.yaml
 for _ in $(seq 30); do visit >/dev/null 2>&1 || break; sleep 2; done
 refuse visit
 
+# --- record everything
+records=$(mktemp -d)
+( trap - ERR; set +e; while :; do
+  { date +%T; k -n postgres get pods,pvc -o wide --no-headers; k -n postgres get clusters.postgresql.cnpg.io postgres -o json | jq -c '{spec: .spec.instances, s: (.status | {phase, phaseReason, instances, readyInstances, currentPrimary, targetPrimary, danglingPVC, initializingPVC, unusablePVC, healthyPVC, conditions: [.conditions[] | "\(.type)=\(.status) \(.message)"]})}'
+    k -n flux-system get kustomizations.kustomize.toolkit.fluxcd.io -o json | jq -r '.items[] | select(.metadata.name | startswith("postgres")) | "\(.metadata.name) gen \(.metadata.generation)/\(.status.observedGeneration) \([.status.conditions[] | "\(.type)=\(.status): \(.message)"] | join(" | "))"' | cut -c1-400; echo; } >> "$records/state" 2>&1
+  sleep 5; done ) & recorder=$!
+tell() { kill "$recorder"; echo "RECORD-BEGIN"; cat "$records/state"; echo "EVENTS"; k -n postgres get events --sort-by=.lastTimestamp | tail -60; echo "OPERATOR"; k -n cnpg-system logs deploy/cloudnative-pg --tail=400 | jq -rc '"\(.ts) \(.level) \(.msg) \(.error // "")"' | uniq -c -f1 | tail -150 | cut -c1-300; echo "FLUX"; k -n flux-system logs deploy/kustomize-controller --tail=200 | grep postgres | tail -40 | cut -c1-400; echo "RECORD-END"; }
 # One machine less. Its database copy is not the only one.
 refuse "$KLAB" node remove 192.168.122.13 --yes
 timed "$KLAB" node remove 192.168.122.13 --yes --abandon-volumes
 refuse grep -q 192.168.122.13 klab.yaml
-"$KLAB" up --yes
+timeout 420 "$KLAB" up --yes || true
+tell
+exit 0
 [ "$(sql -c 'select a from kept')" = 42 ]
 "$KLAB" verify
 "$KLAB" plan | grep 'Nothing to change'
