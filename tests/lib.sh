@@ -18,10 +18,20 @@ fi
 k() { sudo k0s kubectl "$@"; }
 refuse() { if "$@"; then echo "should have been refused: $*" >&2; exit 1; fi; }
 timed() { local start=$SECONDS; "$@"; echo "== $((SECONDS - start)) s: ${*:2}"; }
+# Why containers stopped that were started again.
+last_words() {
+  k get pods -A -o json | jq -r '.items[] | .metadata as $pod | .status.containerStatuses[]? | select(.restartCount > 0)
+    | "\($pod.namespace) \($pod.name) \(.name) \(.restartCount) \(.lastState.terminated | "\(.exitCode) \(.reason) \(.startedAt) \(.finishedAt)")"' |
+    while read -r namespace pod container count end; do
+      echo "-- $namespace/$pod $container: $count restarts, last end: $end"
+      k -n "$namespace" logs "$pod" -c "$container" --previous --tail=12 </dev/null 2>&1 | cut -c1-400
+    done
+}
 diagnose() {
   echo "== failed after $SECONDS s, in line ${BASH_LINENO[0]}"
   [ -n "${NODES:-}" ] || sudo journalctl -u k0scontroller -u crio --no-pager -n 60 || true
   k get pods -A -o wide || true
+  last_words || true
   k get resourcesets,gitrepositories,kustomizations,helmreleases,clusters,databases,databaseroles,jobs,hpa -A || true
   for path in /openapi/v2 /openapi/v3 /apis/metrics.k8s.io/v1beta1; do echo "$path: $(k get --raw "$path" 2>&1 | head -c 200)"; done
   k get apiservices | grep -v ' True ' || true
