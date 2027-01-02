@@ -5,7 +5,9 @@ opened() { # SERVICE COMMAND...; runs it while the service is open on this compu
   "$KLAB" login "$1" >/dev/null 2>&1 & login=$!
   for _ in $(seq 60); do curl -fsS -o /dev/null http://localhost:3000/api/healthz 2>/dev/null && break; sleep 1; done
   "${@:2}" || result=$?
-  kill "$login"; wait "$login" 2>/dev/null || true
+  # With the kubectl below it, which keeps the port.
+  pkill -P "$login"; wait "$login" 2>/dev/null || true
+  for _ in $(seq 20); do curl -s -o /dev/null http://localhost:3000/ || break; sleep 0.5; done
   return "$result"
 }
 git_login() { echo "platform-admin:$(sed -n 's/^forgejo-admin: //p' ~/.klab-secrets/lab/passwords.yaml)"; }
@@ -22,7 +24,7 @@ push_word() {
   git -C "$folder" push -q
 }
 write_word() {
-  echo "set role shop; create table if not exists words (word text); delete from words; insert into words values ('$1');" | psql_shop
+  echo "set client_min_messages = warning; set role shop; create table if not exists words (word text); delete from words; insert into words values ('$1');" | psql_shop
   cache_shop "set word $1" >/dev/null
   try shop "$RC" "$S3 echo $1 > /tmp/f; rc object copy /tmp/f s/shop/word" >/dev/null
   opened forgejo push_word "$1"

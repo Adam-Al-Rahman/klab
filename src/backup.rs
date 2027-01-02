@@ -563,7 +563,11 @@ fn save(
     if platform.services.enabled().any(|name| name == "postgres") {
         let postgres = Postgres::find(kubectl)?;
         for database in postgres.databases()? {
-            if database.starts_with(OLD) || database.contains('/') || database.len() > 50 {
+            // What a restore has replaced, when klab was stopped just before removing it.
+            if database.starts_with(OLD) {
+                continue;
+            }
+            if database.contains('/') || database.len() > 50 {
                 bail!("the database {database:?} has a name that klab cannot back up");
             }
             if database.starts_with(NEW) {
@@ -1161,14 +1165,15 @@ fn replace(
     rest().with_context(|| {
         format!("the applications are stopped, and the restore is not complete. Solve this, then run again: klab restore {}", end.short_id)
     })?;
+    println!("The platform has the data of {}.", end.when());
+    clean(postgres.as_ref(), &plan, OLD, "klab-old")?;
     println!("Waiting until everything is ready (up to 10 minutes)...");
     builds_after(&kubectl, platform)?;
     power::wait_until_ready(&kubectl, &targets(cluster)?)?;
     wait_for("the buckets of the applications", 300, || {
         finished(&kubectl, &buckets)
     })?;
-    clean(postgres.as_ref(), &plan, OLD, "klab-old")?;
-    println!("The platform has the data of {}.", end.when());
+    println!("Everything is ready.");
     if paths.pending.exists() {
         println!("The last `klab up` did not finish. Run it again.");
     }
