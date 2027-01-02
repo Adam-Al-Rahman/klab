@@ -27,19 +27,24 @@ push_word() {
 # Infisical encrypts its secrets with a key that only klab has. Its login and the
 # project are kept next to the backups, for the other machine.
 INFISICAL=/mnt/klab-backup/infisical.json
-infisical() { # METHOD PATH [BODY]
-  curl -fsS -X "$1" -H 'Content-Type: application/json' -H "Authorization: Bearer $(jq -r .token "$INFISICAL" 2>/dev/null)" ${3:+-d "$3"} "http://localhost:8080/api$2"
+infisical() { # METHOD PATH [BODY]; without a login as long as there is none
+  local login=() token
+  token=$(jq -r '.token // empty' "$INFISICAL" 2>/dev/null) || true
+  [ -z "$token" ] || login=(-H "Authorization: Bearer $token")
+  curl -sS --fail-with-body -X "$1" -H 'Content-Type: application/json' "${login[@]}" ${3:+-d "$3"} "http://localhost:8080/api$2"
 }
 save_secret() {
-  local method=PATCH token project
+  local method=PATCH answer token project
   if [ ! -e "$INFISICAL" ]; then
     method=POST
-    token=$(infisical POST /v1/admin/bootstrap '{"email":"t@example.com","password":"only-for-this-test-1","organization":"try"}' | jq -er .identity.credentials.token)
+    answer=$(infisical POST /v1/admin/bootstrap '{"email":"t@example.com","password":"only-for-this-test-1","organization":"try"}') || { echo "$answer" >&2; return 1; }
+    token=$(jq -er .identity.credentials.token <<<"$answer") || return
     jq -n --arg token "$token" '{$token}' > "$INFISICAL"
-    project=$(infisical POST /v1/projects '{"projectName":"try"}' | jq -er .project.id)
+    answer=$(infisical POST /v1/projects '{"projectName":"try"}') || { echo "$answer" >&2; return 1; }
+    project=$(jq -er .project.id <<<"$answer") || return
     jq -n --arg token "$token" --arg project "$project" '{$token, $project}' > "$INFISICAL"
   fi
-  infisical "$method" /v4/secrets/WORD "$(jq -c --arg word "$1" '{projectId: .project, environment: "dev", secretPath: "/", secretValue: $word}' "$INFISICAL")" >/dev/null
+  answer=$(infisical "$method" /v4/secrets/WORD "$(jq -c --arg word "$1" '{projectId: .project, environment: "dev", secretPath: "/", secretValue: $word}' "$INFISICAL")") || { echo "$answer" >&2; return 1; }
 }
 read_secret() {
   infisical GET "/v4/secrets/WORD?projectId=$(jq -r .project "$INFISICAL")&environment=dev&secretPath=/" | jq -r .secret.secretValue
